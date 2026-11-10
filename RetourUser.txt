@@ -1,0 +1,58 @@
+Enlever la fleche du raccourci des logos 
+Possibilité de parcourir pour choisir les emplacement de chaque
+AU moment d'apllique le repertoire petit crash de l'app
+Le win + espace ne marche pas tout le temps il faut le faire 2 fois ou parfois meme retourner dans le cmd dans lequel je l'ai lancer pour que le raccourci remarche
+Un peu lent optimiser
+Le ctrl tab aussi est plutôt lent
+Possibilité si met . avant la recherche dans la categorie note de rechercher dans chaque fichier note l'element
+Ajouter le cmd admin et PowerShell admin dans les app local
+Petite erreur quand je clic sur la seleciton de theme QFont::setPointSize: Point size <= 0 (-1), must be greater than 0
+QUand je suis en theme sombre ca marche au top en mode clair le texte est tres peu visible
+Dans les parametres mettre au demarrage en fera parti
+Ameliorer l'ui des réglages qui n'es pas super esthetique
+Pouvoir rechercher avec le titre ou le nom d'artiste, si je tabule, cela prend le premier artiste de la liste et les prochains mot rechercheront directement dans cet artiste
+DISCOVER j'avias trier par categorie readapte le au formatage necessaire du launcher sans perdre d'info et en ajoutant l'idée des categorie
+
+Est ce ajoutable une recherche YouTube et un lecteur directmeent dedans, si ca ne trouve pas la musique ca prend la premiere musique sur yt et la lance, je veux juste voir la durée de mon coté donc pas besoin d'interface web, avoir un adblock integré
+
+========================================================
+--- POINTS COMPRIS ET ACTIONS A MENER ---
+========================================================
+[ ] Correction Crash 'resolve_shortcut' : Ajout de l'alias 'resolve_shortcut = resolve_lnk' dans 'lnk_resolver.py' et appel direct dans 'Launcher.py', supprimant l'AttributeError au chargement des icones.
+[ ] Optimisation Fluidite & Vitesse : Mise en cache memoire immediate des icones ('_PIXMAP_CACHE') et reutilisation d'une instance unique de 'QFileIconProvider' pour eliminer toute latence d'affichage.
+[ ] Suppression Avertissement Systray : Definition d'une icone par defaut du systeme ('SP_ComputerIcon') sur 'QSystemTrayIcon' eliminant le message 'No Icon set'.
+[ ] Masquage Fenetre CMD : Lancement via 'pythonw.exe' dans 'Lancer_Projet.bat' avec 'exit' immediat pour ne laisser aucune console noire ouverte en arriere-plan.
+[ ] Visuel Logos : Suppression de la flèche de raccourci Windows en résolvant le .lnk vers son exécutable (.exe) cible avant extraction de l'icône pure.
+[ ] Sélecteurs de Chemins : Boutons 'Parcourir...' (Dossier / Fichier) pour chaque répertoire racine dans l'onglet Emplacements des paramètres.
+[ ] Stabilité Paramètres : Correction du crash lors de l'application des répertoires en différant le rechargement via QTimer après fermeture du dialogue.
+[ ] Fiabilité Win + Espace :
+  - Correction du focusOutEvent qui masquait immédiatement la fenêtre lors du premier appel.
+  - Forçage de l'élévation au premier plan via SetForegroundWindow et BringWindowToTop (Win32).
+[ ] Performance & Navigation :
+  - Filtrage de recherche optimisé sur l'onglet actif uniquement au lieu de parcourir l'intégralité des cartes.
+  - Bascule Ctrl + Tab et Ctrl + Shift + Tab instantanée sans latence.
+[ ] Recherche Plein Texte dans les Notes :
+  - En préfixant la recherche par un point (ex: '.projet' ou '.secret'), le Launcher recherche à l'intérieur du contenu textuel de chaque fichier note (.md, .txt).
+[ ] Outils Administrateur Locaux :
+  - Intégration directe de 'Invite de commandes (Admin)' et 'PowerShell (Admin)' dans les applications locales avec élévation UAC automatique.
+[ ] Correction Bug Thème Qt :
+  - Attribution d'une taille de police explicite (setPointSize 10) sur QApplication pour supprimer l'alerte 'QFont::setPointSize: Point size <= 0'.
+[ ] Contraste Thème Clair :
+  - Palette claire retravaillée avec contrastes nets (#0f172a / #334155) pour garantir une lisibilité optimale sur fond blanc.
+[ ] Démarrage Automatique :
+  - Case à cocher 'Lancer au démarrage de Windows' intégrée dans les paramètres (gestion du dossier Startup Windows).
+[ ] Esthétique des Réglages :
+  - Interface des paramètres modernisée (cartes arrondies, boutons stylisés, espacements aérés).
+[ ] Tabulation Musique Intelligente :
+  - Appuyer sur Tab verrouille le 1er artiste de la liste sous forme de badge cliquable pour filtrer directement ses morceaux.
+[ ] Compatibilité Discover (Autres apps.md) :
+  - Moteur NoteManager mis à niveau pour parser nativement les 169 applications réparties dans les 15 catégories Markdown sans aucune perte de description.
+[ ] Lecteur YouTube Audio Sans Pub (Headless) :
+  - Recherche automatique YouTube via yt-dlp si aucun résultat local ne correspond.
+  - Lecture audio directe en arrière-plan sans pub ni navigateur web via ffplay, avec affichage du titre et de la durée.
+
+========================================================
+--- REPONSES AUX QUESTIONS POSEES ---
+========================================================
+* Est-ce possible d'ajouter une recherche YouTube avec lecteur direct sans pub et sans interface web ?
+  -> Oui, c'est parfaitement intégré. Lorsque vous recherchez un titre dans l'onglet Musique et qu'aucun fichier local ne correspond, appuyer sur Entrée lance automatiquement la recherche du premier morceau YouTube via yt-dlp et démarre le flux audio pur en arrière-plan sans publicité (Ad-Block natif). Le Launcher affiche directement le titre et la durée dans la barre inférieure avec un bouton de contrôle.

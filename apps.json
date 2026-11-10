@@ -1,0 +1,13 @@
+{
+    "config": {
+        "db_path": "E:\\Reste\\PROJET_PERSO\\01_APPLICATIONS_DESKTOP\\Launcher app\\apps.json",
+        "roots": {
+            "games": "C:\\Users\\JulesR\\Downloads",
+            "portable": "e:\\App\\All",
+            "notes": "e:\\Reste\\Docs\\Notes",
+            "doc_notes": "e:\\Reste\\Docs\\Notes",
+            "discover": "e:\\Reste\\Docs\\Notes\\Autres apps.md",
+            "music": "e:\\Musique"
+        }
+    }
+}

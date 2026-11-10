@@ -1,0 +1,65 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches and logs
+cache/
+*.log
+*.tmp
+*.bak
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.spec
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.code-workspace
+*.sublime-project
+*.sublime-workspace
+
+# Windows system files
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+desktop.ini
+$RECYCLE.BIN/
+# Auto-added safety ignores
+node_modules/
+.pytest_cache/
+.next/
+.turbo/
+target/
+.zig-cache/
+.zig-local-cache/
+zig-out/
+CEdev-Windows.zip_extrait/
+syncthing-main/
+com.apple.recovery.boot/
+models_gguf/
+.platformio/
+*.exe
+*.dll
+*.so
+*.dylib
+*.dmg
+*.iso
+*.pkg
+*.msi
+*.wim
+*.ipsw
+*.gguf
+*.pyc
+.env
+.DS_Store
