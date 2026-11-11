@@ -1,5 +1,4 @@
 # Dépendances pour Launcher App — Lanceur Universel Windows Ultra-Rapide
 PyQt6
-pynput
 pywin32
 tinytag

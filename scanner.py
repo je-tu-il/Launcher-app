@@ -1,5 +1,8 @@
 import os
 import json
+import shutil
+import zipfile
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from tinytag import TinyTag
 
@@ -134,25 +137,37 @@ def scan_portable_apps(portable_path: str) -> list[dict]:
     return sorted(apps, key=lambda x: (x["category"].lower(), x["name"].lower()))
 
 
+def _resolve_system_exe(exe_name: str, fallback_rel: str) -> str:
+    found = shutil.which(exe_name)
+    if found and os.path.exists(found):
+        return found
+    sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+    cand = os.path.join(sys_root, fallback_rel)
+    return cand if os.path.exists(cand) else exe_name
+
+
 def scan_local() -> list[dict]:
     """
     Scans Windows Start Menu for installed applications.
-    Deduplicates and filters out admin/uninstall tools.
+    Includes elevated CMD & PowerShell and filters out uninstallers.
     """
+    cmd_path = _resolve_system_exe("cmd.exe", os.path.join("System32", "cmd.exe"))
+    ps_path = _resolve_system_exe("powershell.exe", os.path.join("System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+
     apps = [
         {
             "name": "Invite de commandes (Admin)",
-            "path": "cmd.exe",
+            "path": cmd_path,
             "category": "Système (Admin)",
-            "description": "Invite de commandes Windows avec privilèges administrateur (Elevated CMD)",
+            "description": "Invite de commandes Windows avec privilèges administrateur (CMD Admin)",
             "type": "local",
             "is_admin": True
         },
         {
             "name": "PowerShell (Admin)",
-            "path": "powershell.exe",
+            "path": ps_path,
             "category": "Système (Admin)",
-            "description": "Console Windows PowerShell avec privilèges administrateur (Elevated PS)",
+            "description": "Console Windows PowerShell avec privilèges administrateur (PowerShell Admin)",
             "type": "local",
             "is_admin": True
         }
@@ -384,6 +399,30 @@ def _find_cover_art(folder: str) -> str:
     return first_image
 
 
+def extract_note_text(file_path: str) -> str:
+    """Extracts searchable lowercase text from .txt, .md, .json, .docx, and .odt files."""
+    if not file_path or not os.path.isfile(file_path):
+        return ""
+    low = file_path.lower()
+    try:
+        if low.endswith(('.txt', '.md', '.json', '.csv', '.log', '.ini', '.py')):
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                return f.read()
+        if low.endswith('.docx'):
+            with zipfile.ZipFile(file_path, 'r') as zf:
+                if 'word/document.xml' in zf.namelist():
+                    root = ET.fromstring(zf.read('word/document.xml'))
+                    return " ".join(root.itertext())
+        if low.endswith('.odt'):
+            with zipfile.ZipFile(file_path, 'r') as zf:
+                if 'content.xml' in zf.namelist():
+                    root = ET.fromstring(zf.read('content.xml'))
+                    return " ".join(root.itertext())
+    except Exception:
+        pass
+    return ""
+
+
 def scan_notes_files(notes_path: str) -> list[dict]:
     """Scans a directory for document files (.txt, .md, .pdf, .docx, .odt)."""
     documents = []
@@ -404,7 +443,7 @@ def scan_notes_files(notes_path: str) -> list[dict]:
                         "path": full_path,
                         "category": category,
                         "description": full_path,
-                        "type": "local"
+                        "type": "notes"
                     })
     except Exception as e:
         print(f"Error scanning notes files: {e}")

@@ -13,7 +13,7 @@ DEFAULT_CONFIG = {
         "portable": "e:\\App\\All",
         "notes": "e:\\Reste\\Docs\\Notes",            # Directory for Notes tab
         "doc_notes": "e:\\Reste\\Docs\\Notes",        # Directory for Notes tab
-        "discover": "e:\\Reste\\Docs\\Notes\\Autres apps.md", # Markdown file for Discover tab
+        "discover": "e:\\Reste\\Docs\\Notes\\Applications & Logithèque.md",
         "music": "e:\\Musique",
     },
     "app_list_file": "",
@@ -34,6 +34,39 @@ DEFAULT_TABS = [
 ]
 
 
+def resolve_discover_file(discover_path: str, notes_dir: str = "") -> str:
+    """
+    Resolves the Discover Markdown file cleanly.
+    If the configured path (e.g. legacy 'Autres apps.md') is missing, looks in
+    notes_dir (or parent dir) for 'Autres apps.md', 'Applications & Logithèque.md',
+    or '_Archives_Anciennes_Notes/Autres apps.md'.
+    """
+    if discover_path and os.path.isfile(discover_path):
+        return discover_path
+
+    search_dirs = []
+    if discover_path and os.path.isdir(discover_path):
+        search_dirs.append(discover_path)
+    if notes_dir and os.path.isdir(notes_dir):
+        search_dirs.append(notes_dir)
+    if discover_path:
+        parent = os.path.dirname(discover_path)
+        if parent and os.path.isdir(parent) and parent not in search_dirs:
+            search_dirs.append(parent)
+
+    candidates = (
+        "Autres apps.md",
+        "Applications & Logithèque.md",
+        os.path.join("_Archives_Anciennes_Notes", "Autres apps.md"),
+    )
+    for base in search_dirs:
+        for rel in candidates:
+            cand = os.path.join(base, rel)
+            if os.path.isfile(cand):
+                return cand
+    return discover_path or ""
+
+
 class ConfigManager:
     """
     Manages loading, validating, portable drive remapping,
@@ -51,11 +84,17 @@ class ConfigManager:
     def get_db_path(self) -> str:
         custom_path = self.data.get("config", {}).get("db_path", "").strip()
         if custom_path:
-            return os.path.normpath(custom_path)
+            norm = os.path.normpath(custom_path)
+            if os.path.isdir(norm):
+                return os.path.join(norm, "apps.json")
+            return norm
         return self.default_db_file
 
     def set_db_path(self, new_path: str):
-        self.data.setdefault("config", {})["db_path"] = new_path.strip()
+        cleaned = (new_path or "").strip()
+        if cleaned and os.path.isdir(cleaned):
+            cleaned = os.path.join(cleaned, "apps.json")
+        self.data.setdefault("config", {})["db_path"] = cleaned
         self.db_file = self.get_db_path()
 
     def _load(self) -> dict:
@@ -65,7 +104,7 @@ class ConfigManager:
                 with open(self.default_db_file, "r", encoding="utf-8") as f:
                     tmp = json.load(f)
                     custom = tmp.get("config", {}).get("db_path", "").strip()
-                    if custom and os.path.exists(custom):
+                    if custom and os.path.isfile(custom):
                         db_path = custom
             except Exception:
                 pass
@@ -112,14 +151,16 @@ class ConfigManager:
             roots["notes"] = parent_dir
             roots["doc_notes"] = parent_dir
         elif notes_val and os.path.isdir(notes_val):
-            roots["doc_notes"] = notes_val
-            if not roots.get("discover"):
-                cand = os.path.join(notes_val, "Autres apps.md")
-                if os.path.exists(cand):
-                    roots["discover"] = cand
+            if not roots.get("doc_notes"):
+                roots["doc_notes"] = notes_val
         elif not roots.get("doc_notes"):
             if roots.get("notes") and os.path.isdir(roots.get("notes")):
                 roots["doc_notes"] = roots["notes"]
+
+        notes_dir = roots.get("doc_notes") or roots.get("notes", "")
+        resolved_discover = resolve_discover_file(roots.get("discover", ""), notes_dir)
+        if resolved_discover:
+            roots["discover"] = resolved_discover
 
         return data
 
@@ -148,8 +189,12 @@ class ConfigManager:
     def save(self):
         target_path = self.get_db_path()
         target_dir = os.path.dirname(target_path)
-        if target_dir:
-            os.makedirs(target_dir, exist_ok=True)
+        try:
+            if target_dir:
+                os.makedirs(target_dir, exist_ok=True)
+        except OSError as e:
+            print(f"Error creating directory {target_dir}: {e}")
+            return
 
         save_dict = {
             "config": self.data.get("config", DEFAULT_CONFIG),
@@ -169,7 +214,7 @@ class ConfigManager:
             with open(target_path, "w", encoding="utf-8") as f:
                 json.dump(save_dict, f, indent=4, ensure_ascii=False)
 
-            if target_path != self.default_db_file:
+            if os.path.normcase(os.path.abspath(target_path)) != os.path.normcase(os.path.abspath(self.default_db_file)):
                 with open(self.default_db_file, "w", encoding="utf-8") as f:
                     json.dump({"config": {"db_path": target_path}}, f, indent=4)
         except Exception as e:

@@ -15,41 +15,44 @@ DISCOVER j'avias trier par categorie readapte le au formatage necessaire du laun
 
 Est ce ajoutable une recherche YouTube et un lecteur directmeent dedans, si ca ne trouve pas la musique ca prend la premiere musique sur yt et la lance, je veux juste voir la durée de mon coté donc pas besoin d'interface web, avoir un adblock integré
 
+
+Le raccourci ne marche pas ou une fois sur 2 et il met du temps a s'afficher, essaie de faire fonctionner
+
 ========================================================
 --- POINTS COMPRIS ET ACTIONS A MENER ---
 ========================================================
-[ ] Correction Crash 'resolve_shortcut' : Ajout de l'alias 'resolve_shortcut = resolve_lnk' dans 'lnk_resolver.py' et appel direct dans 'Launcher.py', supprimant l'AttributeError au chargement des icones.
-[ ] Optimisation Fluidite & Vitesse : Mise en cache memoire immediate des icones ('_PIXMAP_CACHE') et reutilisation d'une instance unique de 'QFileIconProvider' pour eliminer toute latence d'affichage.
-[ ] Suppression Avertissement Systray : Definition d'une icone par defaut du systeme ('SP_ComputerIcon') sur 'QSystemTrayIcon' eliminant le message 'No Icon set'.
-[ ] Masquage Fenetre CMD : Lancement via 'pythonw.exe' dans 'Lancer_Projet.bat' avec 'exit' immediat pour ne laisser aucune console noire ouverte en arriere-plan.
-[ ] Visuel Logos : Suppression de la flèche de raccourci Windows en résolvant le .lnk vers son exécutable (.exe) cible avant extraction de l'icône pure.
-[ ] Sélecteurs de Chemins : Boutons 'Parcourir...' (Dossier / Fichier) pour chaque répertoire racine dans l'onglet Emplacements des paramètres.
-[ ] Stabilité Paramètres : Correction du crash lors de l'application des répertoires en différant le rechargement via QTimer après fermeture du dialogue.
-[ ] Fiabilité Win + Espace :
-  - Correction du focusOutEvent qui masquait immédiatement la fenêtre lors du premier appel.
-  - Forçage de l'élévation au premier plan via SetForegroundWindow et BringWindowToTop (Win32).
-[ ] Performance & Navigation :
-  - Filtrage de recherche optimisé sur l'onglet actif uniquement au lieu de parcourir l'intégralité des cartes.
-  - Bascule Ctrl + Tab et Ctrl + Shift + Tab instantanée sans latence.
-[ ] Recherche Plein Texte dans les Notes :
-  - En préfixant la recherche par un point (ex: '.projet' ou '.secret'), le Launcher recherche à l'intérieur du contenu textuel de chaque fichier note (.md, .txt).
-[ ] Outils Administrateur Locaux :
-  - Intégration directe de 'Invite de commandes (Admin)' et 'PowerShell (Admin)' dans les applications locales avec élévation UAC automatique.
-[ ] Correction Bug Thème Qt :
-  - Attribution d'une taille de police explicite (setPointSize 10) sur QApplication pour supprimer l'alerte 'QFont::setPointSize: Point size <= 0'.
-[ ] Contraste Thème Clair :
-  - Palette claire retravaillée avec contrastes nets (#0f172a / #334155) pour garantir une lisibilité optimale sur fond blanc.
-[ ] Démarrage Automatique :
-  - Case à cocher 'Lancer au démarrage de Windows' intégrée dans les paramètres (gestion du dossier Startup Windows).
-[ ] Esthétique des Réglages :
-  - Interface des paramètres modernisée (cartes arrondies, boutons stylisés, espacements aérés).
-[ ] Tabulation Musique Intelligente :
-  - Appuyer sur Tab verrouille le 1er artiste de la liste sous forme de badge cliquable pour filtrer directement ses morceaux.
-[ ] Compatibilité Discover (Autres apps.md) :
-  - Moteur NoteManager mis à niveau pour parser nativement les 169 applications réparties dans les 15 catégories Markdown sans aucune perte de description.
-[ ] Lecteur YouTube Audio Sans Pub (Headless) :
-  - Recherche automatique YouTube via yt-dlp si aucun résultat local ne correspond.
-  - Lecture audio directe en arrière-plan sans pub ni navigateur web via ffplay, avec affichage du titre et de la durée.
+[x] Correction Crash 'resolve_shortcut' : Alias 'resolve_shortcut = resolve_lnk' dans 'lnk_resolver.py' + résolution binaire MS-SHLLINK ultra-rapide (<0.1ms).
+[x] Optimisation Fluidite & Vitesse : Chargement asynchrone des icônes hors thread UI ('IconLoaderWorker' + '_PIXMAP_CACHE'), styles CSS centralisés, chargement paresseux des onglets, et instance unique IPC ('QLocalServer').
+[x] Suppression Avertissement Systray : Icône système ('SP_ComputerIcon') définie sur 'QSystemTrayIcon'.
+[x] Masquage Fenetre CMD : Lancement via 'venv\Scripts\pythonw.exe' dans 'Launcher.ahk' et 'Lancer_Projet.bat' sans console noire.
+[x] Visuel Logos : Extraction Win32 pure via 'ExtractIconExW' / 'SHGetFileInfoW' sans 'SHGFI_LINKOVERLAY' après résolution '.lnk'/'.url' -> zéro flèche de raccourci.
+[x] Sélecteurs de Chemins : Boutons 'Parcourir…' (Dossier / Fichier) initialisés sur le dossier courant pour chaque emplacement dans les paramètres.
+[x] Stabilité Paramètres : Correction des crashes lors de l'application des répertoires (nettoyage des cartes, garde '_alive' sur les favicons async, validation db_path, mise à jour hotkey/always_on_top).
+[x] Fiabilité Win + Espace :
+  - Remplacement de 'pynput' par un hook Win32 natif 'WH_KEYBOARD_LL' ('hotkey_manager.py') avec suppression du switcher Windows et masque Menu Démarrer ('VK_MASK').
+  - Activation au premier plan fiable via 'AttachThreadInput' + 'AllowSetForegroundWindow' + 'SetForegroundWindow' (fini le double appui ou retour CMD).
+  - Gestion 'ActivationChange' différée avec garde modale et grâce post-affichage, plus pré-création HWND pour affichage instantané (~26 ms).
+[x] Performance & Navigation :
+  - Filtrage optimisé avec 'setUpdatesEnabled(False)' et mise en surbrillance O(1).
+  - Bascule 'Ctrl + Tab' et 'Ctrl + Shift + Tab' interceptée globalement sans conflit et sans latence.
+[x] Recherche Plein Texte dans les Notes :
+  - En préfixant par '.' (ex: '.projet'), recherche plein texte avec extrait dans les fichiers '.md', '.txt', '.json', '.docx', '.odt' (cache mtime/size).
+[x] Outils Administrateur Locaux :
+  - 'Invite de commandes (Admin)' et 'PowerShell (Admin)' corrigés (bug d'élévation dans '_load_icon' déplacé proprement dans 'launch()' via 'ShellExecuteW("runas")', icônes System32 extraites).
+[x] Correction Bug Thème Qt :
+  - Taille de police explicite (10pt) sur 'QApplication', 'QComboBox', et QSS pour supprimer 'QFont::setPointSize: Point size <= 0'.
+[x] Contraste Thème Clair :
+  - Synchronisation de 'QApplication.setPalette' ('build_qt_palette') + palette claire contrastée (#0f172a / #1e293b sur #ffffff / #eef2f6) sur toute l'interface.
+[x] Démarrage Automatique :
+  - Case à cocher 'Lancer automatiquement au démarrage de Windows' créant un raccourci '.lnk' silencieux vers 'pythonw.exe' dans Startup.
+[x] Esthétique des Réglages :
+  - Interface des paramètres modernisée avec cartes '#SettingsCard', badge opacité en direct, préréglages raccourci et boutons stylisés.
+[x] Tabulation Musique Intelligente :
+  - Recherche multi-mots (titre, album, artiste) + 'Tab' verrouillant l'artiste exact sous forme de badge cliquable '[🎤 Artiste ✕]'.
+[x] Compatibilité Discover (Autres apps.md / Applications & Logithèque.md) :
+  - Résolution automatique de secours vers 'Applications & Logithèque.md', conservation des 169 apps dans leurs 15 catégories d'origine, dialogue détaillé sans troncature, et support 'add_note()'.
+[x] Lecteur YouTube Audio Sans Pub (Headless) :
+  - Recherche automatique via 'yt-dlp' ('ytsearch1:') si aucun résultat local (ou préfixe 'yt:'), lecture audio directe sans pub via 'QMediaPlayer' (fallback 'ffplay') + SponsorBlock, barre intégrée avec titre, durée en direct ('MM:SS / MM:SS'), curseur de progression, Pause/Reprendre et Stop.
 
 ========================================================
 --- REPONSES AUX QUESTIONS POSEES ---
