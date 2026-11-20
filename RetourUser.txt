@@ -1,12 +1,6 @@
-Enlever la fleche du raccourci des logos 
 Possibilité de parcourir pour choisir les emplacement de chaque
-AU moment d'apllique le repertoire petit crash de l'app
-Le win + espace ne marche pas tout le temps il faut le faire 2 fois ou parfois meme retourner dans le cmd dans lequel je l'ai lancer pour que le raccourci remarche
-Un peu lent optimiser
-Le ctrl tab aussi est plutôt lent
-Possibilité si met . avant la recherche dans la categorie note de rechercher dans chaque fichier note l'element
-Ajouter le cmd admin et PowerShell admin dans les app local
-Petite erreur quand je clic sur la seleciton de theme QFont::setPointSize: Point size <= 0 (-1), must be greater than 0
+Quand recherche dans les notes avec . avant et que j'ouvre le fichier precharger la recherche avec les fleches pour aller a n'importe lequel du fichier, mettre en gras a chaque fois
+
 QUand je suis en theme sombre ca marche au top en mode clair le texte est tres peu visible
 Dans les parametres mettre au demarrage en fera parti
 Ameliorer l'ui des réglages qui n'es pas super esthetique

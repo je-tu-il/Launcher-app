@@ -8,6 +8,29 @@
             "doc_notes": "e:\\Reste\\Docs\\Notes",
             "discover": "e:\\Reste\\Docs\\Notes\\Applications & Logithèque.md",
             "music": "e:\\Musique"
+        },
+        "hotkey": "<cmd>+<space>",
+        "theme": "dark",
+        "opacity": 0.98,
+        "always_on_top": true,
+        "app_list_file": "",
+        "hidden_apps": [
+            "Gestionnaire d’enregistrements Skype Entreprise"
+        ],
+        "tabs": {
+            "order": [
+                "portable",
+                "games",
+                "local",
+                "discover",
+                "music",
+                "notes"
+            ],
+            "disabled": []
         }
-    }
+    },
+    "portable": [],
+    "local": [],
+    "discover": [],
+    "games": []
 }
