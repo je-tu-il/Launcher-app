@@ -157,9 +157,9 @@ def build_app_stylesheet(palette: dict) -> str:
             font-size: 13pt;
             font-weight: 700;
         }}
-        #HeaderActionBtn:hover {{
+        #HeaderActionBtn:hover, #HeaderActionBtn:focus {{
             background-color: {palette['bg_card_hover']};
-            border-color: {palette['border_hover']};
+            border-color: {palette['border_focus']};
             color: {palette['text_primary']};
         }}
         #ArtistBadge {{
@@ -168,7 +168,7 @@ def build_app_stylesheet(palette: dict) -> str:
             border: 1.5px solid {palette['border_focus']};
             border-radius: 10px;
             padding: 4px 12px;
-            font-size: 9.5pt;
+            font-size: 10pt;
             font-weight: 600;
         }}
         QTabWidget::pane {{
@@ -179,7 +179,7 @@ def build_app_stylesheet(palette: dict) -> str:
         QTabBar::tab {{
             background: transparent;
             color: {palette['text_secondary']};
-            padding: 7px 16px;
+            padding: 9px 16px;
             font-size: 10pt;
             font-weight: 600;
             border-radius: 14px;
@@ -190,7 +190,7 @@ def build_app_stylesheet(palette: dict) -> str:
             background-color: {palette['tab_active_bg']};
             color: {palette['tab_active_fg']};
         }}
-        QTabBar::tab:hover:!selected {{
+        QTabBar::tab:hover:!selected, QTabBar::tab:focus {{
             color: {palette['text_primary']};
             background-color: {palette['bg_card_hover']};
         }}
