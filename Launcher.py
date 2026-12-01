@@ -566,6 +566,14 @@ class AppCard(QFrame):
                 return
 
             path = self._resolve_path()
+            if path.lower().startswith("shell:appsfolder\\"):
+                try:
+                    os.startfile(path)
+                    win.hide_launcher()
+                except Exception as e:
+                    QMessageBox.critical(win, "Erreur", f"Échec du lancement : {e}")
+                return
+
             if not path or not os.path.exists(path):
                 QMessageBox.warning(win, "Fichier introuvable", f"Chemin introuvable :\n{path}")
                 return
@@ -1977,6 +1985,11 @@ class SearchLauncher(QMainWindow):
     def run_modal_dialog(self, dlg: QDialog):
         self._modal_open = True
         try:
+            dlg.setWindowFlag(
+                Qt.WindowType.WindowStaysOnTopHint,
+                self._current_always_on_top,
+            )
+            dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
             dlg.exec()
         finally:
             self._modal_open = False

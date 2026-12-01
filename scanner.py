@@ -1,6 +1,7 @@
 import os
 import json
 import shutil
+import subprocess
 import zipfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -89,44 +90,47 @@ def scan_portable_apps(portable_path: str) -> list[dict]:
             category = cat_entry.name
 
             candidates = []
-            for file in os.scandir(cat_entry.path):
-                if file.is_file() and file.name.lower().endswith(('.lnk', '.exe')):
-                    if "uninstall" in file.name.lower():
+            for root, dirs, files in os.walk(cat_entry.path):
+                dirs.sort(key=str.lower)
+                for filename in sorted(files, key=str.lower):
+                    if not filename.lower().endswith((".lnk", ".exe")):
                         continue
-                    candidates.append(file)
+                    if "uninstall" in filename.lower():
+                        continue
+                    candidates.append((filename, os.path.join(root, filename)))
 
             lnk_map = {}
             exe_map = {}
 
-            for cand in candidates:
-                name_lower = cand.name.lower()
+            for filename, path in candidates:
+                name_lower = filename.lower()
                 if name_lower.endswith(".lnk"):
                     base = name_lower[:-4]
                     if base.endswith(".exe"):
                         base = base[:-4]
-                    lnk_map[base] = cand
+                    lnk_map[base] = (filename, path)
                 elif name_lower.endswith(".exe"):
                     base = name_lower[:-4]
-                    exe_map[base] = cand
+                    exe_map[base] = (filename, path)
 
-            for base, file in lnk_map.items():
-                name = file.name[:-4]
+            for base, (filename, path) in lnk_map.items():
+                name = filename[:-4]
                 if name.lower().endswith(".exe"):
                     name = name[:-4]
                 apps.append({
                     "name": name,
-                    "path": file.path,
+                    "path": path,
                     "category": category,
                     "description": "",
                     "type": "portable"
                 })
 
-            for base, file in exe_map.items():
+            for base, (filename, path) in exe_map.items():
                 if base not in lnk_map:
-                    name = file.name[:-4]
+                    name = filename[:-4]
                     apps.append({
                         "name": name,
-                        "path": file.path,
+                        "path": path,
                         "category": category,
                         "description": "",
                         "type": "portable"
@@ -144,6 +148,53 @@ def _resolve_system_exe(exe_name: str, fallback_rel: str) -> str:
     sys_root = os.environ.get("SystemRoot", r"C:\Windows")
     cand = os.path.join(sys_root, fallback_rel)
     return cand if os.path.exists(cand) else exe_name
+
+
+def _scan_store_apps() -> list[dict]:
+    if os.name != "nt":
+        return []
+
+    try:
+        result = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            creationflags=0x08000000,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return []
+
+        entries = json.loads(result.stdout)
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list):
+            return []
+
+        apps = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("Name") or "").strip()
+            app_id = str(entry.get("AppID") or "").strip()
+            if not name or not app_id:
+                continue
+            apps.append({
+                "name": name,
+                "path": f"shell:AppsFolder\\{app_id}",
+                "category": "Microsoft Store",
+                "description": "Application Microsoft Store",
+                "type": "local",
+            })
+        return apps
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
 
 
 def scan_local() -> list[dict]:
@@ -215,6 +266,12 @@ def scan_local() -> list[dict]:
                     "description": "",
                     "type": "local"
                 })
+
+    seen_names.update(item["name"].lower() for item in apps)
+    for store_app in _scan_store_apps():
+        if store_app["name"].lower() not in seen_names:
+            seen_names.add(store_app["name"].lower())
+            apps.append(store_app)
 
     return sorted(apps, key=lambda x: x["name"].lower())
 

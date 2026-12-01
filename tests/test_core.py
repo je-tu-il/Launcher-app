@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -74,6 +75,42 @@ class TestConfigAndDiscover(unittest.TestCase):
 
 
 class TestScannerAndNotesSearch(unittest.TestCase):
+    def test_scan_portable_apps_finds_apps_in_nested_category_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            category = os.path.join(tmp, "Outils")
+            nested = os.path.join(category, "ChatGPT")
+            os.makedirs(nested)
+            exe_path = os.path.join(nested, "ChatGPT.exe")
+            lnk_path = os.path.join(nested, "ChatGPT.lnk")
+            with open(exe_path, "w", encoding="utf-8") as f:
+                f.write("")
+            with open(lnk_path, "w", encoding="utf-8") as f:
+                f.write("")
+
+            apps = scanner.scan_portable_apps(tmp)
+
+            self.assertEqual(len(apps), 1)
+            self.assertEqual(apps[0]["name"], "ChatGPT")
+            self.assertEqual(apps[0]["category"], "Outils")
+            self.assertEqual(apps[0]["path"], lnk_path)
+
+    def test_parse_store_apps_uses_apps_folder_identifier(self):
+        with mock.patch.object(scanner.os, "name", "nt"):
+            with mock.patch.object(
+                scanner.subprocess,
+                "run",
+                return_value=mock.Mock(
+                    returncode=0,
+                    stdout='{"Name":"ChatGPT","AppID":"OpenAI.ChatGPT_123!App"}',
+                ),
+            ):
+                apps = scanner._scan_store_apps()
+
+        self.assertEqual(len(apps), 1)
+        self.assertEqual(apps[0]["name"], "ChatGPT")
+        self.assertEqual(apps[0]["category"], "Microsoft Store")
+        self.assertEqual(apps[0]["path"], "shell:AppsFolder\\OpenAI.ChatGPT_123!App")
+
     def test_scan_local_includes_admin_tools(self):
         items = scanner.scan_local()
         admin_items = [i for i in items if i.get("is_admin")]
