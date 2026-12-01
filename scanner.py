@@ -91,27 +91,13 @@ def scan_portable_apps(portable_path: str) -> list[dict]:
 
             candidates = []
             for entry in os.scandir(cat_entry.path):
-                if not entry.is_file() or not entry.name.lower().endswith((".lnk", ".exe")):
+                if not entry.is_file() or not entry.name.lower().endswith(".lnk"):
                     continue
                 if "uninstall" in entry.name.lower():
                     continue
                 candidates.append((entry.name, entry.path))
 
-            lnk_map = {}
-            exe_map = {}
-
             for filename, path in candidates:
-                name_lower = filename.lower()
-                if name_lower.endswith(".lnk"):
-                    base = name_lower[:-4]
-                    if base.endswith(".exe"):
-                        base = base[:-4]
-                    lnk_map[base] = (filename, path)
-                elif name_lower.endswith(".exe"):
-                    base = name_lower[:-4]
-                    exe_map[base] = (filename, path)
-
-            for base, (filename, path) in lnk_map.items():
                 name = filename[:-4]
                 if name.lower().endswith(".exe"):
                     name = name[:-4]
@@ -122,17 +108,6 @@ def scan_portable_apps(portable_path: str) -> list[dict]:
                     "description": "",
                     "type": "portable"
                 })
-
-            for base, (filename, path) in exe_map.items():
-                if base not in lnk_map:
-                    name = filename[:-4]
-                    apps.append({
-                        "name": name,
-                        "path": path,
-                        "category": category,
-                        "description": "",
-                        "type": "portable"
-                    })
     except Exception as e:
         print(f"Error scanning portable apps: {e}")
 

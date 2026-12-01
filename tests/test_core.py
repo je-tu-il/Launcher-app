@@ -82,7 +82,7 @@ class TestScannerAndNotesSearch(unittest.TestCase):
             os.makedirs(nested)
             root_shortcut = os.path.join(category, "Raccourci.lnk")
             nested_shortcut = os.path.join(nested, "ChatGPT.lnk")
-            exe_path = os.path.join(category, "Raccourci.exe")
+            exe_path = os.path.join(category, "ExecutableSeul.exe")
             with open(exe_path, "w", encoding="utf-8") as f:
                 f.write("")
             with open(root_shortcut, "w", encoding="utf-8") as f:
