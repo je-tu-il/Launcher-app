@@ -90,14 +90,12 @@ def scan_portable_apps(portable_path: str) -> list[dict]:
             category = cat_entry.name
 
             candidates = []
-            for root, dirs, files in os.walk(cat_entry.path):
-                dirs.sort(key=str.lower)
-                for filename in sorted(files, key=str.lower):
-                    if not filename.lower().endswith((".lnk", ".exe")):
-                        continue
-                    if "uninstall" in filename.lower():
-                        continue
-                    candidates.append((filename, os.path.join(root, filename)))
+            for entry in os.scandir(cat_entry.path):
+                if not entry.is_file() or not entry.name.lower().endswith((".lnk", ".exe")):
+                    continue
+                if "uninstall" in entry.name.lower():
+                    continue
+                candidates.append((entry.name, entry.path))
 
             lnk_map = {}
             exe_map = {}

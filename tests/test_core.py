@@ -75,24 +75,27 @@ class TestConfigAndDiscover(unittest.TestCase):
 
 
 class TestScannerAndNotesSearch(unittest.TestCase):
-    def test_scan_portable_apps_finds_apps_in_nested_category_folders(self):
+    def test_scan_portable_apps_ignores_nested_category_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
             category = os.path.join(tmp, "Outils")
             nested = os.path.join(category, "ChatGPT")
             os.makedirs(nested)
-            exe_path = os.path.join(nested, "ChatGPT.exe")
-            lnk_path = os.path.join(nested, "ChatGPT.lnk")
+            root_shortcut = os.path.join(category, "Raccourci.lnk")
+            nested_shortcut = os.path.join(nested, "ChatGPT.lnk")
+            exe_path = os.path.join(category, "Raccourci.exe")
             with open(exe_path, "w", encoding="utf-8") as f:
                 f.write("")
-            with open(lnk_path, "w", encoding="utf-8") as f:
+            with open(root_shortcut, "w", encoding="utf-8") as f:
+                f.write("")
+            with open(nested_shortcut, "w", encoding="utf-8") as f:
                 f.write("")
 
             apps = scanner.scan_portable_apps(tmp)
 
             self.assertEqual(len(apps), 1)
-            self.assertEqual(apps[0]["name"], "ChatGPT")
+            self.assertEqual(apps[0]["name"], "Raccourci")
             self.assertEqual(apps[0]["category"], "Outils")
-            self.assertEqual(apps[0]["path"], lnk_path)
+            self.assertEqual(apps[0]["path"], root_shortcut)
 
     def test_parse_store_apps_uses_apps_folder_identifier(self):
         with mock.patch.object(scanner.os, "name", "nt"):
