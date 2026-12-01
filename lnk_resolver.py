@@ -15,6 +15,7 @@ from ctypes import wintypes
 _CACHE = {}
 
 SHGFI_ICON = 0x000000100
+SHGFI_PIDL = 0x000000008
 SHGFI_LARGEICON = 0x000000000
 
 _shell32 = None
@@ -49,6 +50,15 @@ def _init_win32_icon_apis():
     ]
     _shell32.SHGetFileInfoW.restype = ctypes.c_size_t
 
+    _shell32.SHParseDisplayName.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _shell32.SHParseDisplayName.restype = ctypes.c_long
+
     _shell32.ExtractIconExW.argtypes = [
         wintypes.LPCWSTR,
         ctypes.c_int,
@@ -60,6 +70,28 @@ def _init_win32_icon_apis():
 
     _user32.DestroyIcon.argtypes = [wintypes.HICON]
     _user32.DestroyIcon.restype = wintypes.BOOL
+    _ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    _ole32.CoTaskMemFree.restype = None
+
+
+def _extract_shell_namespace_icon(path: str):
+    pidl = ctypes.c_void_p()
+    result = _shell32.SHParseDisplayName(path, None, ctypes.byref(pidl), 0, None)
+    if result != 0 or not pidl.value:
+        return None
+
+    try:
+        shfi = _SHFILEINFOW()
+        result = _shell32.SHGetFileInfoW(
+            ctypes.cast(pidl, wintypes.LPCWSTR),
+            0,
+            ctypes.byref(shfi),
+            ctypes.sizeof(shfi),
+            SHGFI_ICON | SHGFI_LARGEICON | SHGFI_PIDL,
+        )
+        return shfi.hIcon if result and shfi.hIcon else None
+    finally:
+        _ole32.CoTaskMemFree(pidl)
 
 
 def _read_null_terminated(data: bytes, offset: int, unicode_mode: bool) -> str:
@@ -291,7 +323,8 @@ def extract_icon_image(path: str, size: int = 40):
     WITHOUT any Windows shortcut arrow overlay.
     Thread-safe: initializes COM apartment on caller thread if needed and uses QImage.
     """
-    if not path or not os.path.exists(path):
+    is_apps_folder_item = bool(path) and path.lower().startswith("shell:appsfolder\\")
+    if not path or (not is_apps_folder_item and not os.path.exists(path)):
         return None
 
     from PyQt6.QtGui import QImage
@@ -309,6 +342,9 @@ def extract_icon_image(path: str, size: int = 40):
         low = path.lower()
         icon_source = path
         icon_index = 0
+
+        if is_apps_folder_item:
+            hicon = _extract_shell_namespace_icon(path)
 
         if low.endswith((".lnk", ".url")):
             details = resolve_lnk_details(path)
