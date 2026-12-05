@@ -440,6 +440,8 @@ class AppCard(QFrame):
         path = self.app_data.get("path", "")
         if not path:
             return ""
+        if path.lower().startswith("shell:appsfolder\\"):
+            return path
         path = os.path.expandvars(path)
         if os.path.isabs(path):
             return path
@@ -471,7 +473,7 @@ class AppCard(QFrame):
 
         if self.mode in ["local", "portable", "games", "notes"]:
             path = self._resolve_path()
-            if path and os.path.exists(path):
+            if path and (path.lower().startswith("shell:appsfolder\\") or os.path.exists(path)):
                 self._enqueue_or_apply(f"icon:{os.path.normcase(path)}", self.mode, path)
             return
 

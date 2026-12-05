@@ -131,6 +131,7 @@ def _scan_store_apps() -> list[dict]:
         result = subprocess.run(
             [
                 "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
             ],
             capture_output=True,
