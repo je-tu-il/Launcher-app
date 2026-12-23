@@ -387,3 +387,74 @@ class HotkeyWorker(QObject):
                 _user32.UnhookWindowsHookEx(self._hook_handle)
                 self._hook_handle = None
             self._hook_proc_ref = None
+
+
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_STOP = 0xB2
+VK_MEDIA_PLAY_PAUSE = 0xB3
+_MEDIA_KEYS = {
+    VK_MEDIA_PLAY_PAUSE: "play_pause",
+    VK_MEDIA_STOP: "stop",
+}
+
+
+class MediaKeyWorker(QObject):
+    """
+    Global Windows media keys (Play/Pause, Stop) via a WH_KEYBOARD_LL hook.
+    Keys are only intercepted while `active` is True (i.e. our player has a track),
+    otherwise they pass through untouched to Spotify, browsers, etc.
+    """
+    media_key = pyqtSignal(str)  # "play_pause" | "stop"
+
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self._thread = None
+        self._thread_id = 0
+        self._hook_handle = None
+        self._hook_proc_ref = None
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run_loop, name="Win32MediaKeys", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        tid = self._thread_id
+        if tid:
+            try:
+                _user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+        self._thread = None
+        self._thread_id = 0
+
+    def _run_loop(self):
+        self._thread_id = _kernel32.GetCurrentThreadId()
+
+        def _ll_proc(nCode, wParam, lParam):
+            if nCode == HC_ACTION and lParam and self.active:
+                kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                action = _MEDIA_KEYS.get(kb.vkCode)
+                if action:
+                    if wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                        self.media_key.emit(action)
+                    return 1  # swallow both down & up
+            return _user32.CallNextHookEx(self._hook_handle, nCode, wParam, lParam)
+
+        self._hook_proc_ref = HOOKPROC(_ll_proc)
+        self._hook_handle = _user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._hook_proc_ref, None, 0)
+        if not self._hook_handle:
+            return
+        msg = wintypes.MSG()
+        try:
+            while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        finally:
+            _user32.UnhookWindowsHookEx(self._hook_handle)
+            self._hook_handle = None
+            self._hook_proc_ref = None

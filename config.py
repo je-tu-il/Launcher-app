@@ -4,7 +4,7 @@ import copy
 
 DEFAULT_CONFIG = {
     "hotkey": "<cmd>+<space>",
-    "theme": "dark",
+    "theme": "braise",
     "opacity": 0.98,
     "always_on_top": True,
     "db_path": "",  # Empty means default apps.json in app directory
@@ -136,6 +136,12 @@ class ConfigManager:
                                 data[k] = loaded[k]
             except Exception as e:
                 print(f"Error loading {self.db_file}: {e}")
+
+        # One-shot migration to the signature themes (Braise / Papier)
+        cfg = data["config"]
+        if cfg.get("style_version", 0) < 2:
+            cfg["theme"] = {"light": "papier"}.get(cfg.get("theme", "dark"), "braise")
+            cfg["style_version"] = 2
 
         # Portable USB drive letter adaptation
         self._remap_portable_drives(data)

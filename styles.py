@@ -4,6 +4,60 @@
 from PyQt6.QtGui import QPalette, QColor
 
 PALETTES = {
+    # --- Signature theme: "Braise" (ink + ember amber, unique to the Launcher) ---
+    "braise": {
+        "is_dark":       True,
+        "bg_window":     "#100e0c",
+        "bg_surface":    "#171411",
+        "bg_card":       "#1c1916",
+        "bg_card_hover": "#26211b",
+        "bg_card_active":"#2f2619",
+        "bg_input":      "#0c0a09",
+        "border":        "#2b2620",
+        "border_hover":  "#4a3f32",
+        "border_focus":  "#f59e0b",
+        "text_primary":  "#f7f1e8",
+        "text_secondary":"#cdbfad",
+        "text_muted":    "#8f8272",
+        "accent":        "#f59e0b",
+        "accent_soft":   "#2e2312",
+        "accent_hover":  "#fbbf24",
+        "accent_fg":     "#1a1208",
+        "danger":        "#f87171",
+        "tab_active_bg": "#2e2312",
+        "tab_active_fg": "#fbbf24",
+        "badge_bg":      "#33260f",
+        "badge_fg":      "#fcd34d",
+        "scrollbar":     "#3a3229",
+        "scrollbar_hover":"#5c4f3f",
+    },
+    # --- Signature light theme: "Papier" (warm paper, high-contrast ink) ---
+    "papier": {
+        "is_dark":       False,
+        "bg_window":     "#f4efe6",
+        "bg_surface":    "#fbf8f2",
+        "bg_card":       "#fffdf9",
+        "bg_card_hover": "#f1e7d6",
+        "bg_card_active":"#fde9c8",
+        "bg_input":      "#ffffff",
+        "border":        "#d9ccb8",
+        "border_hover":  "#9c8a70",
+        "border_focus":  "#c2410c",
+        "text_primary":  "#1c1712",
+        "text_secondary":"#3a3128",
+        "text_muted":    "#6b5d4d",
+        "accent":        "#c2410c",
+        "accent_soft":   "#fde9c8",
+        "accent_hover":  "#9a3412",
+        "accent_fg":     "#ffffff",
+        "danger":        "#b91c1c",
+        "tab_active_bg": "#1c1712",
+        "tab_active_fg": "#fbf8f2",
+        "badge_bg":      "#fde9c8",
+        "badge_fg":      "#7c2d12",
+        "scrollbar":     "#c9b89e",
+        "scrollbar_hover":"#8a7860",
+    },
     "dark": {
         "is_dark":       True,
         "bg_window":     "#11131a",
@@ -81,12 +135,107 @@ PALETTES = {
         "badge_fg":      "#1e3a8a",
         "scrollbar":     "#94a3b8",
         "scrollbar_hover":"#475569",
-    }
+    },
+    # --- Variantes clair / sombre de chaque thème ---
+    "braise_clair": {
+        "is_dark":       False,
+        "bg_window":     "#f6efe4",
+        "bg_surface":    "#fcf7ef",
+        "bg_card":       "#fffaf2",
+        "bg_card_hover": "#f5e6cc",
+        "bg_card_active":"#fde4b0",
+        "bg_input":      "#ffffff",
+        "border":        "#e2d2b8",
+        "border_hover":  "#b08a52",
+        "border_focus":  "#b45309",
+        "text_primary":  "#1f160b",
+        "text_secondary":"#3d2f1e",
+        "text_muted":    "#6e5a40",
+        "accent":        "#b45309",
+        "accent_soft":   "#fde4b0",
+        "accent_hover":  "#92400e",
+        "accent_fg":     "#ffffff",
+        "danger":        "#b91c1c",
+        "tab_active_bg": "#fde4b0",
+        "tab_active_fg": "#7c2d12",
+        "badge_bg":      "#fde4b0",
+        "badge_fg":      "#7c2d12",
+        "scrollbar":     "#d2bb94",
+        "scrollbar_hover":"#a0814f",
+    },
+    "papier_nuit": {
+        "is_dark":       True,
+        "bg_window":     "#1b1814",
+        "bg_surface":    "#221e19",
+        "bg_card":       "#29241e",
+        "bg_card_hover": "#352e26",
+        "bg_card_active":"#3f2a1c",
+        "bg_input":      "#15120f",
+        "border":        "#3a3229",
+        "border_hover":  "#5f5243",
+        "border_focus":  "#ea7a45",
+        "text_primary":  "#f3ece0",
+        "text_secondary":"#d6cab8",
+        "text_muted":    "#9c8e7b",
+        "accent":        "#ea7a45",
+        "accent_soft":   "#3f2a1c",
+        "accent_hover":  "#f39466",
+        "accent_fg":     "#1b1209",
+        "danger":        "#f87171",
+        "tab_active_bg": "#f3ece0",
+        "tab_active_fg": "#1b1814",
+        "badge_bg":      "#3f2a1c",
+        "badge_fg":      "#f6b48f",
+        "scrollbar":     "#4a4036",
+        "scrollbar_hover":"#6d604f",
+    },
+    "oled_clair": {
+        "is_dark":       False,
+        "bg_window":     "#ffffff",
+        "bg_surface":    "#ffffff",
+        "bg_card":       "#f7f7fb",
+        "bg_card_hover": "#ececf6",
+        "bg_card_active":"#e3e7ff",
+        "bg_input":      "#ffffff",
+        "border":        "#d4d4e2",
+        "border_hover":  "#6b6b8a",
+        "border_focus":  "#4054d6",
+        "text_primary":  "#000000",
+        "text_secondary":"#1d1d2b",
+        "text_muted":    "#50506a",
+        "accent":        "#4054d6",
+        "accent_soft":   "#e3e7ff",
+        "accent_hover":  "#2f3fb0",
+        "accent_fg":     "#ffffff",
+        "danger":        "#d6213f",
+        "tab_active_bg": "#e3e7ff",
+        "tab_active_fg": "#24318f",
+        "badge_bg":      "#e3e7ff",
+        "badge_fg":      "#24318f",
+        "scrollbar":     "#a8a8c0",
+        "scrollbar_hover":"#6b6b8a",
+    },
+}
+
+# Familles de thèmes : chacune a une version claire et une version sombre.
+THEME_FAMILIES = {
+    "braise": {"clair": "braise_clair", "sombre": "braise"},
+    "papier": {"clair": "papier", "sombre": "papier_nuit"},
+    "bleu":   {"clair": "light", "sombre": "dark"},
+    "oled":   {"clair": "oled_clair", "sombre": "oled"},
 }
 
 
-def get_palette(theme_name: str = "dark") -> dict:
-    return PALETTES.get((theme_name or "dark").lower(), PALETTES["dark"])
+def theme_family_of(theme_name: str) -> tuple[str, str]:
+    """Returns (family, mode) for a palette key, e.g. 'papier_nuit' -> ('papier', 'sombre')."""
+    for fam, modes in THEME_FAMILIES.items():
+        for mode, key in modes.items():
+            if key == theme_name:
+                return fam, mode
+    return "braise", "sombre"
+
+def get_palette(theme_name: str = "braise") -> dict:
+    return PALETTES.get((theme_name or "braise").lower(), PALETTES["braise"])
 
 
 def build_qt_palette(palette: dict) -> QPalette:
@@ -128,8 +277,9 @@ def build_app_stylesheet(palette: dict) -> str:
     return f"""
         #CentralWidget {{
             background-color: {palette['bg_window']};
-            border-radius: 18px;
-            border: 1.5px solid {palette['border']};
+            border-radius: 10px;
+            border: 1px solid {palette['border']};
+            border-top: 3px solid {palette['accent']};
         }}
         QLabel {{
             color: {palette['text_primary']};
@@ -178,21 +328,25 @@ def build_app_stylesheet(palette: dict) -> str:
         }}
         QTabBar::tab {{
             background: transparent;
-            color: {palette['text_secondary']};
-            padding: 9px 16px;
-            font-size: 10pt;
-            font-weight: 600;
-            border-radius: 14px;
-            margin-right: 4px;
+            color: {palette['text_muted']};
+            padding: 8px 14px 6px 14px;
+            font-size: 9.5pt;
+            font-weight: 700;
+            border: none;
+            border-bottom: 2px solid transparent;
+            border-radius: 0px;
+            margin-right: 2px;
             margin-bottom: 4px;
         }}
         QTabBar::tab:selected {{
-            background-color: {palette['tab_active_bg']};
-            color: {palette['tab_active_fg']};
+            background: transparent;
+            color: {palette['accent']};
+            border-bottom: 2px solid {palette['accent']};
         }}
         QTabBar::tab:hover:!selected, QTabBar::tab:focus {{
             color: {palette['text_primary']};
-            background-color: {palette['bg_card_hover']};
+            background: transparent;
+            border-bottom: 2px solid {palette['border_hover']};
         }}
         QScrollBar:vertical {{
             border: none;
@@ -232,16 +386,52 @@ def build_app_stylesheet(palette: dict) -> str:
         /* --- Centralized AppCard Styles (Zero per-card stylesheet overhead) --- */
         #AppCard {{
             background-color: {palette['bg_card']};
-            border-radius: 14px;
-            border: 1.5px solid {palette['border']};
+            border-radius: 6px;
+            border: 1px solid {palette['border']};
+            border-left: 3px solid {palette['border']};
         }}
         #AppCard:hover {{
             background-color: {palette['bg_card_hover']};
-            border: 1.5px solid {palette['border_hover']};
+            border: 1px solid {palette['border_hover']};
+            border-left: 3px solid {palette['accent']};
         }}
         #AppCard[active="true"] {{
             background-color: {palette['bg_card_active']};
-            border: 1.5px solid {palette['border_focus']};
+            border: 1px solid {palette['border_focus']};
+            border-left: 3px solid {palette['accent']};
+        }}
+        #ArtistViewTitle {{
+            font-size: 26pt;
+            font-weight: 800;
+            color: {palette['text_primary']};
+            padding-top: 4px;
+        }}
+        #ArtistTracks {{
+            background-color: transparent;
+            border: none;
+            color: {palette['text_primary']};
+            font-size: 10.5pt;
+            outline: none;
+        }}
+        #ArtistTracks::item {{
+            padding: 7px 4px;
+            border-bottom: 1px solid {palette['border']};
+        }}
+        #ArtistTracks::item:hover {{
+            background-color: {palette['bg_card_hover']};
+        }}
+        #ArtistTracks::item:selected {{
+            background-color: {palette['accent']};
+            color: {palette['accent_fg']};
+        }}
+        #ArtistTracks QHeaderView::section {{
+            background-color: transparent;
+            color: {palette['text_muted']};
+            border: none;
+            border-bottom: 1.5px solid {palette['border']};
+            padding: 4px;
+            font-size: 9pt;
+            font-weight: 700;
         }}
         #CardIcon {{
             border-radius: 10px;
@@ -272,9 +462,11 @@ def build_app_stylesheet(palette: dict) -> str:
             border: none;
         }}
         #CategoryHeader {{
-            color: {palette['accent']};
-            font-size: 10pt;
-            font-weight: 700;
+            color: {palette['text_muted']};
+            font-size: 8.5pt;
+            font-weight: 800;
+            border-bottom: 1px solid {palette['border']};
+            padding-bottom: 3px;
             margin-top: 6px;
             margin-left: 4px;
             background: transparent;
@@ -464,9 +656,24 @@ def build_dialog_stylesheet(palette: dict) -> str:
             border-radius: 8px;
             padding: 4px;
             font-size: 10pt;
-            selection-background-color: {palette['accent_soft']};
-            selection-color: {palette['tab_active_fg']};
+            selection-background-color: {palette['accent']};
+            selection-color: {palette['accent_fg']};
             outline: none;
+        }}
+        QComboBox QAbstractItemView::item {{
+            background-color: transparent;
+            color: {palette['text_primary']};
+            min-height: 30px;
+            padding: 4px 10px;
+            border-radius: 6px;
+        }}
+        QComboBox QAbstractItemView::item:hover {{
+            background-color: {palette['bg_card_hover']};
+            color: {palette['text_primary']};
+        }}
+        QComboBox QAbstractItemView::item:selected {{
+            background-color: {palette['accent']};
+            color: {palette['accent_fg']};
         }}
         QPushButton {{
             background-color: {palette['bg_card']};
@@ -550,9 +757,10 @@ def build_dialog_stylesheet(palette: dict) -> str:
         QListWidget::item:hover {{
             background-color: {palette['bg_card_hover']};
         }}
-        QListWidget::item:selected {{
-            background-color: {palette['accent_soft']};
-            color: {palette['tab_active_fg']};
+        QListWidget::item:selected, QListWidget::item:selected:!active {{
+            background-color: {palette['accent']};
+            color: {palette['accent_fg']};
+            font-weight: 600;
         }}
         QScrollArea {{
             background: transparent;

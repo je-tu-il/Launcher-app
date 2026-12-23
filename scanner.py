@@ -373,7 +373,8 @@ def scan_music(music_path: str, cache_dir: str = "cache") -> list[dict]:
         albums = []
         for (artist_key, album_key), album in albums_map.items():
             folder = album.pop("_folder")
-            album["cover"] = _find_cover_art(folder)
+            album["cover"] = _find_cover_art(folder) or _extract_embedded_cover(
+                album["tracks"], os.path.join(os.path.dirname(cache_file), "covers"))
 
             # Sort tracks by track number, then by name
             album["tracks"].sort(
@@ -428,6 +429,43 @@ def _find_cover_art(folder: str) -> str:
     except OSError:
         pass
     return first_image
+
+
+def _extract_embedded_cover(tracks: list, covers_dir: str) -> str:
+    """Extracts the album art embedded in the audio tags (ID3 APIC, FLAC, MP4...)
+    of the first track that has one, cached as an image file on disk."""
+    import hashlib
+    for t in tracks[:4]:
+        fp = t.get("path", "")
+        if not fp or not os.path.isfile(fp):
+            continue
+        try:
+            st = os.stat(fp)
+            key = hashlib.md5(f"{fp}|{st.st_mtime}|{st.st_size}".encode("utf-8")).hexdigest()
+        except OSError:
+            continue
+        for ext in (".jpg", ".png", ".none"):
+            cached = os.path.join(covers_dir, key + ext)
+            if os.path.exists(cached):
+                if ext == ".none":
+                    break
+                return cached
+        else:
+            try:
+                tag = TinyTag.get(fp, image=True)
+                img = tag.images.any if getattr(tag, "images", None) else None
+                data = img.data if img is not None else None
+                os.makedirs(covers_dir, exist_ok=True)
+                if data:
+                    ext = ".png" if data[:8].startswith(b"\x89PNG") else ".jpg"
+                    out = os.path.join(covers_dir, key + ext)
+                    with open(out, "wb") as f:
+                        f.write(data)
+                    return out
+                open(os.path.join(covers_dir, key + ".none"), "w").close()
+            except Exception:
+                pass
+    return ""
 
 
 def extract_note_text(file_path: str) -> str:

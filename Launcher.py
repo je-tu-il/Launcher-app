@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 import ctypes
+import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -10,34 +12,94 @@ import urllib.parse
 import webbrowser
 
 from PyQt6.QtCore import (
-    QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
+    QEasingCurve, QEvent, QFileSystemWatcher, QObject, QPoint, QPointF, QPropertyAnimation, QSize, QVariantAnimation, Qt, QTimer, QUrl, pyqtSignal
 )
 from PyQt6.QtGui import (
-    QCursor, QFont, QIcon, QImage, QKeySequence, QPixmap
+    QColor, QCursor, QFont, QIcon, QPainter, QImage, QKeySequence, QPixmap
 )
 from PyQt6.QtNetwork import (
     QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 )
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QAbstractButton, QApplication, QHeaderView, QTreeWidget, QTreeWidgetItem, QCheckBox, QGraphicsDropShadowEffect, QListView, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QSlider, QStyle, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget
+    QScrollArea, QSizeGrip, QSizePolicy, QSlider, QStyle, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget
 )
 
 import lnk_resolver
 import scanner
 from config import ConfigManager, DEFAULT_TABS, resolve_discover_file
-from hotkey_manager import HotkeyWorker, force_foreground_window
+from hotkey_manager import HotkeyWorker, MediaKeyWorker, force_foreground_window
 from note_manager import NoteManager
 from styles import (
     build_app_stylesheet, build_dialog_stylesheet, build_menu_stylesheet,
-    build_qt_palette, get_palette
+    build_qt_palette, get_palette, THEME_FAMILIES, theme_family_of
 )
-from youtube_player import YouTubeAudioPlayer, format_duration
+from youtube_player import YouTubeAudioPlayer, format_duration, load_history
 
 WINDOW_WIDTH = 860
 WINDOW_HEIGHT = 650
+WINDOW_MIN_WIDTH = 560
+WINDOW_MIN_HEIGHT = 380
+
+_STARTUP_LNK_NAME = "Universal-Launcher.lnk"
+
+
+def _startup_dir() -> str:
+    return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup")
+
+
+def is_startup_enabled() -> bool:
+    sdir = _startup_dir()
+    return (
+        os.path.exists(os.path.join(sdir, _STARTUP_LNK_NAME))
+        or os.path.exists(os.path.join(sdir, "Universal-Launcher.bat"))
+    )
+
+
+def _pythonw_path() -> str:
+    """pythonw.exe (no console window): venv first, then the running interpreter's."""
+    app_dir = os.path.dirname(os.path.abspath(__file__))
+    for cand in (
+        os.path.join(app_dir, "venv", "Scripts", "pythonw.exe"),
+        os.path.join(os.path.dirname(sys.executable), "pythonw.exe"),
+    ):
+        if os.path.exists(cand):
+            return cand
+    return sys.executable
+
+
+def set_startup_enabled(enable: bool):
+    """Windows startup via a Startup-folder shortcut to pythonw.exe (no cmd window)."""
+    sdir = _startup_dir()
+    lnk_file = os.path.join(sdir, _STARTUP_LNK_NAME)
+    legacy_bat = os.path.join(sdir, "Universal-Launcher.bat")
+    try:
+        if os.path.exists(legacy_bat):
+            os.remove(legacy_bat)
+        if enable:
+            os.makedirs(sdir, exist_ok=True)
+            app_dir = os.path.dirname(os.path.abspath(__file__))
+            import win32com.client
+            shell = win32com.client.Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortcut(lnk_file)
+            shortcut.TargetPath = _pythonw_path()
+            shortcut.Arguments = f'"{os.path.join(app_dir, "Launcher.py")}"'
+            shortcut.WorkingDirectory = app_dir
+            shortcut.WindowStyle = 7
+            shortcut.Description = "Universal Windows Launcher"
+            shortcut.Save()
+        elif os.path.exists(lnk_file):
+            os.remove(lnk_file)
+    except Exception as e:
+        print(f"Erreur configuration démarrage Windows : {e}")
+
+
+def refresh_startup_shortcut():
+    """If startup is on, rewrite the shortcut so it follows the project when moved."""
+    if is_startup_enabled():
+        set_startup_enabled(True)
 IPC_SERVER_NAME = "UniversalLauncher_IPC_v1"
 
 _PIXMAP_CACHE: dict[str, QPixmap] = {}
@@ -46,6 +108,19 @@ _PIXMAP_CACHE: dict[str, QPixmap] = {}
 # ======================================================================
 # Background Icon Loader (Zero UI-Thread Blocking)
 # ======================================================================
+MUSIC_COVER_PX = 84
+
+
+def _youtube_query(text: str):
+    """'yt ma chanson' / 'yt: ma chanson' / 'yt:ma chanson' -> 'ma chanson'; None if no yt prefix."""
+    m = re.match(r"^\s*yt(?:\s*:\s*|\s+)(.*)$", text or "", re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    if (text or "").strip().lower() in ("yt", "yt:"):
+        return ""
+    return None
+
+
 class IconLoaderWorker(QObject):
     """Extracts icons/covers off the GUI thread and delivers thread-safe QImages."""
     icon_ready = pyqtSignal(str, object)  # (cache_key, QImage)
@@ -84,8 +159,9 @@ class IconLoaderWorker(QObject):
                     if os.path.exists(source_path):
                         raw = QImage(source_path)
                         if not raw.isNull():
+                            sz = MUSIC_COVER_PX * 2 if mode == "music" else 38
                             img = raw.scaled(
-                                38, 38,
+                                sz, sz,
                                 Qt.AspectRatioMode.KeepAspectRatio,
                                 Qt.TransformationMode.SmoothTransformation,
                             )
@@ -365,7 +441,14 @@ class AppCard(QFrame):
 
         self.icon_label = QLabel()
         self.icon_label.setObjectName("CardIcon")
-        self.icon_label.setFixedSize(40, 40)
+        if mode == "music":
+            # Big album cover on the left, text column on the right
+            self.icon_label.setFixedSize(MUSIC_COVER_PX, MUSIC_COVER_PX)
+            self.icon_label.setScaledContents(True)
+            layout.setContentsMargins(10, 10, 12, 10)
+            top_layout.setSpacing(12)
+        else:
+            self.icon_label.setFixedSize(40, 40)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         top_layout.addWidget(self.icon_label)
 
@@ -392,8 +475,13 @@ class AppCard(QFrame):
         self.desc_label = QLabel(self._default_desc_short)
         self.desc_label.setObjectName("CardDesc")
         self.desc_label.setWordWrap(True)
-        self.desc_label.setFixedHeight(26)
-        layout.addWidget(self.desc_label)
+        if mode == "music":
+            self.name_label.setMaximumHeight(34)
+            name_layout.addWidget(self.desc_label)
+            name_layout.addStretch()
+        else:
+            self.desc_label.setFixedHeight(26)
+            layout.addWidget(self.desc_label)
 
         self._tooltip_built = False
         self._set_placeholder_icon()
@@ -419,7 +507,8 @@ class AppCard(QFrame):
 
     def set_temp_snippet(self, snippet: str | None):
         if snippet:
-            self.desc_label.setText(snippet[:68] + "..." if len(snippet) > 68 else snippet)
+            lim = 90 if self.mode == "music" else 68
+            self.desc_label.setText(snippet[:lim] + "…" if len(snippet) > lim else snippet)
         else:
             self.desc_label.setText(self._default_desc_short)
 
@@ -562,7 +651,7 @@ class AppCard(QFrame):
                     )
                     if res <= 32:
                         raise OSError(f"ShellExecuteW code {res}")
-                    win.hide_launcher()
+                    win.hide_launcher(reset_search=True)
                 except Exception as e:
                     QMessageBox.critical(win, "Erreur Élévation", f"Échec du lancement admin : {e}")
                 return
@@ -571,7 +660,7 @@ class AppCard(QFrame):
             if path.lower().startswith("shell:appsfolder\\"):
                 try:
                     os.startfile(path)
-                    win.hide_launcher()
+                    win.hide_launcher(reset_search=True)
                 except Exception as e:
                     QMessageBox.critical(win, "Erreur", f"Échec du lancement : {e}")
                 return
@@ -589,14 +678,14 @@ class AppCard(QFrame):
                             os.startfile(target)
                         else:
                             subprocess.Popen([target], cwd=cwd or None)
-                        win.hide_launcher()
+                        win.hide_launcher(reset_search=True)
                         return
                     except Exception:
                         pass
 
             try:
                 os.startfile(path)
-                win.hide_launcher()
+                win.hide_launcher(reset_search=True)
             except Exception as e:
                 QMessageBox.critical(win, "Erreur", f"Échec du lancement : {e}")
 
@@ -604,7 +693,7 @@ class AppCard(QFrame):
             url = self.app_data.get("url")
             if url:
                 webbrowser.open(url)
-                win.hide_launcher()
+                win.hide_launcher(reset_search=True)
             elif hasattr(win, "run_modal_dialog"):
                 dlg = DiscoverDetailDialog(self.app_data, win.palette, parent=win)
                 win.run_modal_dialog(dlg)
@@ -646,6 +735,185 @@ class AppCard(QFrame):
 # ======================================================================
 # Settings Dialog (Modern Card-Based UI)
 # ======================================================================
+def _fix_combo_popup(combo: QComboBox):
+    """Windows 11 draws the native combo popup black with dark text: force a
+    styled QListView so the list follows the theme stylesheet."""
+    view = QListView()
+    view.setUniformItemSizes(True)
+    combo.setView(view)
+    popup = view.window()
+    popup.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+    popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+
+class ToggleSwitch(QAbstractButton):
+    """iOS-like animated switch."""
+    def __init__(self, palette: dict, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(46, 26)
+        self._pal = palette
+        self._pos = 1.0 if checked else 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self.toggled.connect(self._start_anim)
+
+    def set_palette(self, palette: dict):
+        self._pal = palette
+        self.update()
+
+    def _start_anim(self, on: bool):
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def _on_anim(self, v):
+        self._pos = float(v)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        off = QColor(self._pal.get("border", "#999"))
+        on = QColor(self._pal.get("accent", "#f59e0b"))
+        t = self._pos
+        track = QColor(int(off.red() + (on.red() - off.red()) * t),
+                       int(off.green() + (on.green() - off.green()) * t),
+                       int(off.blue() + (on.blue() - off.blue()) * t))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(0, 0, self.width(), self.height(), 13, 13)
+        p.setBrush(QColor("#ffffff"))
+        x = 3 + t * (self.width() - 26)
+        p.drawEllipse(QPointF(x + 10, 13), 10, 10)
+        p.end()
+
+
+_QT_KEY_NAMES = {
+    Qt.Key.Key_Space: "space", Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter",
+    Qt.Key.Key_Tab: "tab", Qt.Key.Key_Backspace: "backspace", Qt.Key.Key_Delete: "delete",
+    Qt.Key.Key_Insert: "insert", Qt.Key.Key_Home: "home", Qt.Key.Key_End: "end",
+    Qt.Key.Key_PageUp: "page_up", Qt.Key.Key_PageDown: "page_down", Qt.Key.Key_Up: "up",
+    Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
+}
+
+
+def hotkey_to_label(hk: str) -> str:
+    names = {"cmd": "Win", "win": "Win", "ctrl": "Ctrl", "alt": "Alt", "shift": "Maj",
+             "space": "Espace", "enter": "Entrée", "page_up": "PgPréc", "page_down": "PgSuiv"}
+    parts = [x.strip().strip("<>").lower() for x in (hk or "").split("+") if x.strip()]
+    return " + ".join(names.get(x, x.upper()) for x in parts) or "—"
+
+
+class HotkeyRecorder(QPushButton):
+    """Click, then press the wanted combination (e.g. Ctrl+Alt+K) to set the launch shortcut."""
+    def __init__(self, target_edit: QLineEdit, parent=None):
+        super().__init__(parent)
+        self._edit = target_edit
+        self._recording = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Cliquer puis appuyer sur la combinaison voulue (Échap pour annuler)")
+        self.clicked.connect(self._start)
+        self._refresh()
+
+    def _refresh(self):
+        if self._recording:
+            self.setText("⌨  Appuyez sur la combinaison…")
+        else:
+            self.setText(f"⌨  {hotkey_to_label(self._edit.text())}   (cliquer pour changer)")
+
+    def _start(self):
+        self._recording = True
+        self.setFocus()
+        self.grabKeyboard()
+        self._refresh()
+
+    def _stop(self):
+        self._recording = False
+        self.releaseKeyboard()
+        self._refresh()
+
+    def focusOutEvent(self, e):
+        if self._recording:
+            self._stop()
+        super().focusOutEvent(e)
+
+    def keyPressEvent(self, e):
+        if not self._recording:
+            return super().keyPressEvent(e)
+        key = e.key()
+        if key == Qt.Key.Key_Escape:
+            self._stop()
+            return
+        if key in (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_Meta,
+                   Qt.Key.Key_Super_L, Qt.Key.Key_Super_R, Qt.Key.Key_AltGr):
+            return  # wait for the main key
+        name = _QT_KEY_NAMES.get(key)
+        if name is None and Qt.Key.Key_F1 <= key <= Qt.Key.Key_F24:
+            name = f"f{key - Qt.Key.Key_F1 + 1}"
+        if name is None and (Qt.Key.Key_A <= key <= Qt.Key.Key_Z or Qt.Key.Key_0 <= key <= Qt.Key.Key_9):
+            name = chr(key).lower()
+        if name is None:
+            return
+        mods = e.modifiers()
+        parts = []
+        if mods & Qt.KeyboardModifier.ControlModifier: parts.append("<ctrl>")
+        if mods & Qt.KeyboardModifier.AltModifier: parts.append("<alt>")
+        if mods & Qt.KeyboardModifier.ShiftModifier: parts.append("<shift>")
+        if mods & Qt.KeyboardModifier.MetaModifier: parts.append("<cmd>")
+        if not parts and not name.startswith("f"):
+            self.setText("⚠  Ajoutez Ctrl, Alt, Maj ou Win")
+            return
+        parts.append(f"<{name}>" if len(name) > 1 else name)
+        self._edit.setText("+".join(parts))
+        self._stop()
+
+
+class DragHandle(QWidget):
+    """9-dot grip: grab it and move the row up/down interactively."""
+    def __init__(self, color: str, on_press, on_move, on_release, parent=None):
+        super().__init__(parent)
+        self._color = QColor(color)
+        self._on_press, self._on_move, self._on_release = on_press, on_move, on_release
+        self.setFixedSize(22, 28)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setToolTip("Glisser pour déplacer")
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._color)
+        for r in range(3):
+            for c in range(3):
+                p.drawEllipse(QPointF(5 + c * 6, 8 + r * 6), 1.7, 1.7)
+        p.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._on_press(self)
+            self.grabMouse()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._on_move(self, event.globalPosition().toPoint())
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.releaseMouse()
+        self._on_release(self)
+        event.accept()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, config_mgr: ConfigManager, palette: dict, parent=None):
         super().__init__(parent)
@@ -685,10 +953,12 @@ class SettingsDialog(QDialog):
         disabled_set = self.config_mgr.disabled_tabs
         labels = {t["key"]: f"{t['icon']}  {t['label']}" for t in DEFAULT_TABS}
 
+        # Free-positioned container: rows are moved with animations (smooth drag)
         self.tab_container = QWidget()
-        self.tab_container_layout = QVBoxLayout(self.tab_container)
-        self.tab_container_layout.setContentsMargins(0, 0, 0, 0)
-        self.tab_container_layout.setSpacing(6)
+        self._rows = []
+        self._row_h = 46
+        self._row_gap = 6
+        self._drag_row = None
 
         self._refresh_tab_order_ui(disabled_set, labels)
         tab_vbox.addWidget(self.tab_container)
@@ -714,9 +984,27 @@ class SettingsDialog(QDialog):
         self.theme_combo = QComboBox()
         self.theme_combo.setFont(QFont("Segoe UI", 10))
         self.theme_combo.view().setFont(QFont("Segoe UI", 10))
-        self.theme_combo.addItems(["dark", "oled", "light"])
-        self.theme_combo.setCurrentText(self.config_mgr.config.get("theme", "dark"))
-        vis_form.addRow("Thème :", self.theme_combo)
+        cur_key = self.config_mgr.config.get("theme", "braise")
+        fam, mode = theme_family_of(cur_key)
+        for f in THEME_FAMILIES:
+            self.theme_combo.addItem(f.capitalize(), f)
+        self.theme_combo.setCurrentIndex(list(THEME_FAMILIES).index(fam))
+        _fix_combo_popup(self.theme_combo)
+        self.mode_toggle = ToggleSwitch(self.palette, checked=(mode == "sombre"))
+        sun = QLabel("☀ Clair")
+        moon = QLabel("Sombre 🌙")
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(self.theme_combo, 1)
+        theme_row.addSpacing(14)
+        theme_row.addWidget(sun)
+        theme_row.addWidget(self.mode_toggle)
+        theme_row.addWidget(moon)
+        vis_form.addRow("Thème :", theme_row)
+        self._initial_theme = cur_key
+        self._saved = False
+        self._before = self._content_signature()
+        self.theme_combo.currentIndexChanged.connect(lambda _i: self._preview_theme(self._selected_theme_key()))
+        self.mode_toggle.toggled.connect(lambda _c: self._preview_theme(self._selected_theme_key()))
 
         op_row = QHBoxLayout()
         op_val = int(self.config_mgr.config.get("opacity", 0.98) * 100)
@@ -754,7 +1042,10 @@ class SettingsDialog(QDialog):
         preset_win.clicked.connect(lambda: self.hotkey_edit.setText("<cmd>+<space>"))
         preset_alt = QPushButton("Alt+Espace")
         preset_alt.clicked.connect(lambda: self.hotkey_edit.setText("<alt>+<space>"))
-        hk_row.addWidget(self.hotkey_edit, 1)
+        self.hotkey_edit.hide()  # raw value kept, edited through the recorder
+        self.hotkey_rec = HotkeyRecorder(self.hotkey_edit)
+        self.hotkey_edit.textChanged.connect(lambda _t: self.hotkey_rec._refresh())
+        hk_row.addWidget(self.hotkey_rec, 1)
         hk_row.addWidget(preset_win)
         hk_row.addWidget(preset_alt)
         sys_form.addRow("Raccourci :", hk_row)
@@ -878,36 +1169,100 @@ class SettingsDialog(QDialog):
             line_edit.setText(os.path.normpath(f))
 
     def _refresh_tab_order_ui(self, disabled_set, labels):
-        while self.tab_container_layout.count():
-            item = self.tab_container_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
+        for r in self._rows:
+            r.deleteLater()
+        self._rows = []
         self.tab_checkboxes = {}
         for key in self.order_keys:
             if key not in labels:
                 continue
-            row = QFrame()
+            row = QFrame(self.tab_container)
             row.setObjectName("TabOrderRow")
+            row.setProperty("tab_key", key)
             h = QHBoxLayout(row)
-            h.setContentsMargins(12, 8, 10, 8)
-
+            h.setContentsMargins(8, 6, 10, 6)
+            grip = DragHandle(self.palette.get("text_muted", "#888"),
+                              self._drag_start, self._drag_move, self._drag_end, row)
+            grip.setProperty("row", row)
+            h.addWidget(grip)
             cb = QCheckBox(labels[key])
             cb.setChecked(key not in disabled_set)
             self.tab_checkboxes[key] = cb
             h.addWidget(cb)
             h.addStretch()
+            row.show()
+            self._rows.append(row)
+        n = len(self._rows)
+        self.tab_container.setMinimumHeight(n * (self._row_h + self._row_gap))
+        QTimer.singleShot(0, lambda: self._layout_rows(animate=False))
 
-            up_btn = QPushButton("▲")
-            up_btn.setFixedSize(30, 28)
-            up_btn.clicked.connect(lambda ch, k=key: self._move_tab(k, -1))
-            down_btn = QPushButton("▼")
-            down_btn.setFixedSize(30, 28)
-            down_btn.clicked.connect(lambda ch, k=key: self._move_tab(k, 1))
+    def _slot_y(self, i: int) -> int:
+        return i * (self._row_h + self._row_gap)
 
-            h.addWidget(up_btn)
-            h.addWidget(down_btn)
-            self.tab_container_layout.addWidget(row)
+    def _layout_rows(self, animate: bool = True, skip=None):
+        w = max(self.tab_container.width(), 200)
+        for i, row in enumerate(self._rows):
+            row.resize(w, self._row_h)
+            if row is skip:
+                continue
+            target = QPoint(0, self._slot_y(i))
+            if not animate:
+                row.move(target)
+                continue
+            if row.pos() == target:
+                continue
+            anim = QPropertyAnimation(row, b"pos", row)
+            anim.setDuration(220)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.setStartValue(row.pos())
+            anim.setEndValue(target)
+            row._anim = anim  # keep a reference
+            anim.start()
+
+    def _drag_start(self, grip):
+        row = grip.property("row")
+        self._drag_row = row
+        self._drag_offset = self.tab_container.mapFromGlobal(QCursor.pos()).y() - row.y()
+        row.raise_()
+        row.setStyleSheet(f"#TabOrderRow {{ border: 1.5px solid {self.palette['accent']}; "
+                          f"background-color: {self.palette['bg_card_hover']}; }}")
+        eff = QGraphicsDropShadowEffect(row)
+        eff.setBlurRadius(22)
+        eff.setOffset(0, 6)
+        eff.setColor(QColor(0, 0, 0, 90))
+        row.setGraphicsEffect(eff)
+
+    def _drag_move(self, grip, global_pt):
+        row = self._drag_row
+        if row is None:
+            return
+        y = self.tab_container.mapFromGlobal(global_pt).y() - self._drag_offset
+        max_y = self._slot_y(len(self._rows) - 1)
+        y = max(-8, min(max_y + 8, y))
+        row.move(0, y)  # follows the finger/mouse 1:1
+        step = self._row_h + self._row_gap
+        new_idx = max(0, min(len(self._rows) - 1, int((y + step / 2) // step)))
+        cur = self._rows.index(row)
+        if new_idx != cur:
+            self._rows.pop(cur)
+            self._rows.insert(new_idx, row)
+            self._layout_rows(animate=True, skip=row)  # others slide out of the way
+
+    def _drag_end(self, grip):
+        row = self._drag_row
+        self._drag_row = None
+        if row is None:
+            return
+        row.setGraphicsEffect(None)
+        row.setStyleSheet("")
+        keys = [r.property("tab_key") for r in self._rows]
+        self.order_keys = keys + [k for k in self.order_keys if k not in keys]
+        self._layout_rows(animate=True)  # settle into its slot
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, "_rows", None) and self._drag_row is None:
+            self._layout_rows(animate=False)
 
     def _move_tab(self, key, direction):
         idx = self.order_keys.index(key)
@@ -926,50 +1281,61 @@ class SettingsDialog(QDialog):
             if item.text() in hidden:
                 hidden.remove(item.text())
 
-    def _startup_dir(self) -> str:
-        return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup")
-
     def _check_startup(self) -> bool:
-        sdir = self._startup_dir()
-        return (
-            os.path.exists(os.path.join(sdir, "Universal-Launcher.lnk"))
-            or os.path.exists(os.path.join(sdir, "Universal-Launcher.bat"))
-        )
+        return is_startup_enabled()
 
     def _set_startup(self, enable: bool):
-        startup_dir = self._startup_dir()
-        lnk_file = os.path.join(startup_dir, "Universal-Launcher.lnk")
-        legacy_bat = os.path.join(startup_dir, "Universal-Launcher.bat")
-        try:
-            if os.path.exists(legacy_bat):
-                os.remove(legacy_bat)
-            if enable:
-                os.makedirs(startup_dir, exist_ok=True)
-                app_dir = os.path.dirname(os.path.abspath(__file__))
-                script_path = os.path.join(app_dir, "Launcher.py")
-                py_dir = os.path.dirname(sys.executable)
-                pyw = os.path.join(py_dir, "pythonw.exe")
-                if not os.path.exists(pyw):
-                    pyw = sys.executable
+        set_startup_enabled(enable)
 
-                import win32com.client
-                shell = win32com.client.Dispatch("WScript.Shell")
-                shortcut = shell.CreateShortcut(lnk_file)
-                shortcut.TargetPath = pyw
-                shortcut.Arguments = f'"{script_path}"'
-                shortcut.WorkingDirectory = app_dir
-                shortcut.WindowStyle = 7
-                shortcut.Description = "Universal Windows Launcher"
-                shortcut.Save()
-            else:
-                if os.path.exists(lnk_file):
-                    os.remove(lnk_file)
-        except Exception as e:
-            print(f"Erreur configuration démarrage Windows : {e}")
+    def _selected_theme_key(self) -> str:
+        fam = self.theme_combo.currentData() or "braise"
+        mode = "sombre" if self.mode_toggle.isChecked() else "clair"
+        return THEME_FAMILIES.get(fam, THEME_FAMILIES["braise"])[mode]
+
+    def _content_signature(self) -> str:
+        cfg = self.config_mgr.config
+        return json.dumps({k: cfg.get(k) for k in ("roots", "tabs", "hidden_apps", "db_path")},
+                          sort_keys=True, default=str)
+
+    def _preview_theme(self, name: str):
+        """Applies the theme immediately (no restart needed)."""
+        self.palette = get_palette(name)
+        self.setStyleSheet(build_dialog_stylesheet(self.palette))
+        self.mode_toggle.set_palette(self.palette)
+        parent_ref = self.parent()
+        if parent_ref and hasattr(parent_ref, "_apply_theme"):
+            parent_ref._apply_theme(name)
+
+    def done(self, result):
+        if not self._saved and self._selected_theme_key() != self._initial_theme:
+            parent_ref = self.parent()
+            if parent_ref and hasattr(parent_ref, "_apply_theme"):
+                parent_ref._apply_theme(self._initial_theme)
+        super().done(result)
+
+    def keyPressEvent(self, event):
+        # Ctrl+Tab = change launcher page -> leave settings
+        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            parent_ref = self.parent()
+            back = event.key() == Qt.Key.Key_Backtab or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self.reject()
+            if parent_ref:
+                QTimer.singleShot(0, parent_ref._prev_tab if back else parent_ref._next_tab)
+            return
+        super().keyPressEvent(event)
+
+    def event(self, ev):
+        if ev.type() == QEvent.Type.ShortcutOverride and (ev.modifiers() & Qt.KeyboardModifier.ControlModifier) \
+                and ev.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self.keyPressEvent(ev)
+            return True
+        return super().event(ev)
 
     def _save(self):
+        self._saved = True
         cfg = self.config_mgr.config
-        cfg["theme"] = self.theme_combo.currentText()
+        before = self._before
+        cfg["theme"] = self._selected_theme_key()
         self._set_startup(self.startup_check.isChecked())
         cfg["opacity"] = self.opacity_slider.value() / 100.0
         cfg["always_on_top"] = self.top_check.isChecked()
@@ -995,10 +1361,17 @@ class SettingsDialog(QDialog):
         }
 
         self.config_mgr.save()
+        after = self._content_signature()
         parent_ref = self.parent()
         self.accept()
-        if parent_ref and hasattr(parent_ref, "reload_application"):
+        if parent_ref is None:
+            return
+        if after != before and hasattr(parent_ref, "reload_application"):
+            # Sources / tabs changed: rescan needed
             QTimer.singleShot(40, parent_ref.reload_application)
+        elif hasattr(parent_ref, "apply_visual_settings"):
+            # Only visual / behaviour settings: apply live, no reload
+            parent_ref.apply_visual_settings()
 
 
 # ======================================================================
@@ -1018,6 +1391,7 @@ class AddAppDialog(QDialog):
         form.setSpacing(12)
 
         self.type_combo = QComboBox()
+        _fix_combo_popup(self.type_combo)
         self.type_combo.setFont(QFont("Segoe UI", 10))
         self.type_combo.view().setFont(QFont("Segoe UI", 10))
         self.type_combo.addItems(["portable", "games", "local", "discover"])
@@ -1100,7 +1474,7 @@ class SearchLauncher(QMainWindow):
     def __init__(self):
         super().__init__()
         self.config_mgr = ConfigManager()
-        self.palette = get_palette(self.config_mgr.config.get("theme", "dark"))
+        self.palette = get_palette(self.config_mgr.config.get("theme", "braise"))
         self.network_manager = QNetworkAccessManager(self)
 
         self._artist_lock = None         # Lowercase locked artist name (exact)
@@ -1129,6 +1503,7 @@ class SearchLauncher(QMainWindow):
         self.yt_player.playback_error.connect(self._on_yt_error)
         self.yt_player.progress_updated.connect(self._on_yt_progress)
         self.yt_player.state_changed.connect(self._on_yt_state)
+        self.yt_player.artist_found.connect(self._on_yt_artist_found)
 
         # Window Flags & Attributes
         self.setWindowFlags(
@@ -1139,9 +1514,19 @@ class SearchLauncher(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         screen = QApplication.primaryScreen().geometry()
-        x = (screen.width() - WINDOW_WIDTH) // 2
-        y = (screen.height() - WINDOW_HEIGHT) // 3
-        self.setGeometry(x, y, WINDOW_WIDTH, WINDOW_HEIGHT)
+        saved = self.config_mgr.config.get("window_size") or []
+        try:
+            win_w = max(WINDOW_MIN_WIDTH, min(int(saved[0]), screen.width()))
+            win_h = max(WINDOW_MIN_HEIGHT, min(int(saved[1]), screen.height()))
+        except Exception:
+            win_w, win_h = WINDOW_WIDTH, WINDOW_HEIGHT
+        x = (screen.width() - win_w) // 2
+        y = (screen.height() - win_h) // 3
+        self.setGeometry(x, y, win_w, win_h)
+        self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+        self._size_save_timer = QTimer(self)
+        self._size_save_timer.setSingleShot(True)
+        self._size_save_timer.timeout.connect(self._save_window_size)
 
         # Central Widget & Styling
         self.central_widget = QWidget(self)
@@ -1180,6 +1565,22 @@ class SearchLauncher(QMainWindow):
         self.hotkey_worker.hotkey_pressed.connect(self.toggle_visibility)
         self.hotkey_worker.start()
 
+        # Global Windows media keys (Play/Pause, Stop) for the YouTube/local player
+        self.media_key_worker = MediaKeyWorker()
+        self.media_key_worker.media_key.connect(self._on_media_key)
+        self.media_key_worker.start()
+
+        QTimer.singleShot(3000, refresh_startup_shortcut)
+
+        # Live app list: rescan when Start Menu / games / portable folders change
+        self._apps_dirty = False
+        self._fs_watcher = QFileSystemWatcher(self)
+        self._fs_watcher.directoryChanged.connect(self._on_apps_dir_changed)
+        self._rescan_timer = QTimer(self)
+        self._rescan_timer.setSingleShot(True)
+        self._rescan_timer.timeout.connect(self._auto_rescan)
+        self._update_fs_watch()
+
         QApplication.instance().aboutToQuit.connect(self._cleanup)
 
     def _build_header(self):
@@ -1207,9 +1608,18 @@ class SearchLauncher(QMainWindow):
         self.yt_fallback_btn.setFixedHeight(34)
         self.yt_fallback_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.yt_fallback_btn.setToolTip("Lancer la recherche audio YouTube sans pub")
-        self.yt_fallback_btn.clicked.connect(lambda: self.yt_player.play_youtube_search(self.search_bar.text().strip()))
+        self.yt_fallback_btn.clicked.connect(lambda: self.yt_player.play_youtube_search(
+            _youtube_query(self.search_bar.text()) or self.search_bar.text().strip()))
         self.yt_fallback_btn.hide()
         header_layout.addWidget(self.yt_fallback_btn)
+
+        self.yt_history_btn = QPushButton("🕘")
+        self.yt_history_btn.setObjectName("HeaderActionBtn")
+        self.yt_history_btn.setFixedSize(36, 36)
+        self.yt_history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.yt_history_btn.setToolTip("Historique des musiques YouTube")
+        self.yt_history_btn.clicked.connect(self._show_yt_history_menu)
+        header_layout.addWidget(self.yt_history_btn)
 
         self.add_btn = QPushButton("+")
         self.add_btn.setObjectName("HeaderActionBtn")
@@ -1232,7 +1642,40 @@ class SearchLauncher(QMainWindow):
     def _build_tabs(self):
         self.tabs = QTabWidget()
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.currentChanged.connect(self._close_settings_if_open)
+        self.tabs.tabBarClicked.connect(self._close_settings_if_open)
         self.main_layout.addWidget(self.tabs, 1)
+
+        # Artist view: big artist name + vertical list of all their songs
+        self.artist_view = QWidget()
+        self.artist_view.setObjectName("ArtistView")
+        av = QVBoxLayout(self.artist_view)
+        av.setContentsMargins(6, 4, 6, 0)
+        av.setSpacing(6)
+        self.artist_title = QLabel("")
+        self.artist_title.setObjectName("ArtistViewTitle")
+        self.artist_sub = QLabel("")
+        self.artist_sub.setObjectName("CardCategory")
+        av.addWidget(self.artist_title)
+        av.addWidget(self.artist_sub)
+        self.artist_tracks = QTreeWidget()
+        self.artist_tracks.setObjectName("ArtistTracks")
+        self.artist_tracks.setColumnCount(4)
+        self.artist_tracks.setHeaderLabels(["#", "Titre", "Album", "Durée"])
+        self.artist_tracks.setRootIsDecorated(False)
+        self.artist_tracks.setUniformRowHeights(True)
+        self.artist_tracks.setAlternatingRowColors(False)
+        self.artist_tracks.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        hdr = self.artist_tracks.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.artist_tracks.itemDoubleClicked.connect(lambda it, _c: self._play_artist_item(it))
+        av.addWidget(self.artist_tracks, 1)
+        self.artist_view.hide()
+        self.main_layout.addWidget(self.artist_view, 1)
 
     def _build_youtube_bar(self):
         self.yt_bar = QFrame()
@@ -1293,10 +1736,15 @@ class SearchLauncher(QMainWindow):
         footer_layout.addWidget(self.count_label)
         footer_layout.addStretch()
         footer_layout.addWidget(self.hint_label)
+        self.size_grip = QSizeGrip(self.central_widget)
+        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setToolTip("Redimensionner la fenêtre")
+        self.size_grip.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        footer_layout.addWidget(self.size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         self.main_layout.addLayout(footer_layout)
 
-    def _apply_theme(self):
-        self.palette = get_palette(self.config_mgr.config.get("theme", "dark"))
+    def _apply_theme(self, theme_name: str | None = None):
+        self.palette = get_palette(theme_name or self.config_mgr.config.get("theme", "braise"))
         QApplication.instance().setPalette(build_qt_palette(self.palette))
         self.central_widget.setStyleSheet(build_app_stylesheet(self.palette))
         self.setWindowOpacity(self.config_mgr.config.get("opacity", 0.98))
@@ -1359,10 +1807,20 @@ class SearchLauncher(QMainWindow):
         for card in waiters:
             card.apply_loaded_pixmap(pix)
 
+    def apply_visual_settings(self):
+        """Theme, opacity, always-on-top and hotkey, applied without rescanning."""
+        self._apply_theme()
+        self._apply_runtime_flags()
+        self.show_toast("Paramètres appliqués")
+
     def reload_application(self):
         self._apply_theme()
+        self._apply_runtime_flags()
+        self._reload_content()
+        if hasattr(self, "_fs_watcher"):
+            self._update_fs_watch()
 
-        # Check runtime flag/hotkey updates from Settings
+    def _apply_runtime_flags(self):
         want_top = bool(self.config_mgr.config.get("always_on_top", True))
         if want_top != self._current_always_on_top:
             was_visible = self.isVisible()
@@ -1376,6 +1834,7 @@ class SearchLauncher(QMainWindow):
             self._current_hotkey = new_hk
             self.hotkey_worker.update_hotkey(new_hk)
 
+    def _reload_content(self):
         # Clear stale widget pointers BEFORE clearing tabs
         for card in self._all_cards:
             card.mark_deleted()
@@ -1660,6 +2119,9 @@ class SearchLauncher(QMainWindow):
             return ""
 
     def _filter_current_tab(self):
+        if self._artist_lock and self.artist_view.isVisible():
+            self._refresh_artist_view()
+            return
         raw_text = self.search_bar.text().strip()
         text = raw_text.lower()
         tokens = text.split()
@@ -1686,6 +2148,15 @@ class SearchLauncher(QMainWindow):
                         match = True
                     else:
                         match = all(tok in card._search_blob for tok in tokens)
+                    # Show the song titles (matching ones first) in artist / search mode
+                    if match and tokens and not self._artist_lock:
+                        names = [tr.get("name", "") for tr in card.app_data.get("tracks", [])]
+                        if tokens:
+                            hits = [n for n in names if all(t in n.lower() for t in tokens)]
+                            names = hits or names
+                        card.set_temp_snippet("♪ " + " · ".join(names) if names else None)
+                    else:
+                        card.set_temp_snippet(None)
 
                 elif is_note_content_search:
                     if not note_query:
@@ -1734,7 +2205,14 @@ class SearchLauncher(QMainWindow):
         else:
             self.count_label.setText(f"{visible_count} élément{'s' if visible_count > 1 else ''}")
 
-        self.yt_fallback_btn.setVisible(curr_key == "music" and bool(raw_text) and visible_count == 0)
+        yq = _youtube_query(raw_text)
+        if yq is not None:
+            self.yt_fallback_btn.setText(f"▶ YouTube : {yq}" if yq else "▶ YouTube")
+            self.yt_fallback_btn.setVisible(True)
+            self.count_label.setText("Entrée = lancer la recherche YouTube")
+        else:
+            self.yt_fallback_btn.setText("▶ YouTube")
+            self.yt_fallback_btn.setVisible(curr_key == "music" and bool(raw_text) and visible_count == 0)
         self._set_active_card(-1)
 
     def _handle_tab_key(self) -> bool:
@@ -1764,13 +2242,60 @@ class SearchLauncher(QMainWindow):
         self.search_bar.blockSignals(False)
         self.search_bar.setPlaceholderText(f"🎵  Rechercher dans les titres de {artist}...")
         self.search_bar.setFocus()
-        self._filter_current_tab()
+        self.tabs.hide()
+        self.artist_view.show()
+        self._refresh_artist_view()
+
+    def _refresh_artist_view(self):
+        """Fills the artist track list, filtered by the search text."""
+        if not self._artist_lock:
+            return
+        tokens = self.search_bar.text().strip().lower().split()
+        albums = [a for a in self.config_mgr.data.get("music", [])
+                  if (a.get("category") or "").lower() == self._artist_lock]
+        self.artist_tracks.clear()
+        total = 0
+        n = 0
+        for alb in albums:
+            for tr in alb.get("tracks", []):
+                name = tr.get("name", "")
+                blob = f"{name} {alb.get('name', '')}".lower()
+                if tokens and not all(t in blob for t in tokens):
+                    continue
+                n += 1
+                dur = float(tr.get("duration") or 0.0)
+                total += dur
+                it = QTreeWidgetItem([str(n), name, alb.get("name", ""), format_duration(dur)])
+                it.setData(0, Qt.ItemDataRole.UserRole, tr)
+                it.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.artist_tracks.addTopLevelItem(it)
+        self.artist_title.setText(self._artist_lock_display)
+        self.artist_sub.setText(f"{n} titre{'s' if n > 1 else ''} · {len(albums)} album{'s' if len(albums) > 1 else ''}"
+                                f" · {int(total) // 60} min    —  ↑↓ pour choisir, Entrée pour écouter")
+        if n:
+            self.artist_tracks.setCurrentItem(self.artist_tracks.topLevelItem(0))
+        self.count_label.setText(f"{n} titre{'s' if n > 1 else ''}")
+
+    def _play_artist_item(self, item):
+        if item is None:
+            return
+        tr = item.data(0, Qt.ItemDataRole.UserRole) or {}
+        path = tr.get("path")
+        if path and os.path.exists(path):
+            self.yt_player.play_local_file(path, title=tr.get("name", ""),
+                                           artist=self._artist_lock_display,
+                                           duration=float(tr.get("duration") or 0.0))
+
+    def _artist_view_active(self) -> bool:
+        return bool(self._artist_lock) and self.artist_view.isVisible()
 
     def _clear_artist_lock(self, refilter: bool = True):
         if self._artist_lock:
             self._artist_lock = None
             self._artist_lock_display = ""
             self.artist_badge.hide()
+            self.artist_view.hide()
+            self.tabs.show()
             if self._get_current_tab_key() == "music":
                 self.search_bar.setPlaceholderText("🎵  Titre, album ou artiste (Tab pour verrouiller l'artiste)...")
             if refilter:
@@ -1806,7 +2331,60 @@ class SearchLauncher(QMainWindow):
         dur_str = format_duration(dur_ms / 1000.0) if dur_ms > 0 else "--:--"
         self.yt_dur_lbl.setText(f"{pos_str} / {dur_str}")
 
+    def _on_yt_artist_found(self, artist: str, tracks: list):
+        # Restore the bar for the music still playing (the search did not touch it).
+        cur = self.yt_player.current_track
+        if cur:
+            self.yt_title_lbl.setText(f"▶ {cur.get('title', 'Audio')}")
+        elif not self.yt_player.is_active():
+            self.yt_bar.hide()
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { menu-scrollable: 1; }")
+        head = menu.addAction(f"🎤 {artist} — titres populaires")
+        head.setEnabled(False)
+        menu.addSeparator()
+        for t in tracks:
+            title = t.get("title") or t["video_id"]
+            if len(title) > 70:
+                title = title[:67] + "…"
+            views = t.get("views") or 0
+            vtxt = (f"{views / 1e9:.1f} Md" if views >= 1e9 else f"{views / 1e6:.1f} M" if views >= 1e6
+                    else f"{views // 1000} k" if views >= 1000 else str(views))
+            act = menu.addAction(f"{title}  ({format_duration(t.get('duration') or 0)} · {vtxt} vues)")
+            act.triggered.connect(lambda _c=False, v=t["video_id"], a=artist: self.yt_player.play_video_id(v, a))
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen:
+            menu.setMaximumHeight(int(screen.height() * 0.6))
+        bar = self.search_bar
+        menu.setMinimumWidth(bar.width())
+        menu.exec(bar.mapToGlobal(QPoint(0, bar.height())))
+
+    def _show_yt_history_menu(self):
+        menu = QMenu(self)
+        history = load_history()
+        if not history:
+            act = menu.addAction("Aucune musique YouTube lancée pour l'instant")
+            act.setEnabled(False)
+        for entry in history[:40]:
+            title = entry.get("title") or entry.get("video_id")
+            if len(title) > 60:
+                title = title[:57] + "…"
+            dur = format_duration(entry.get("duration") or 0)
+            label = f"{title}  —  {entry.get('uploader', '')}  ({dur})"
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _c=False, e=entry: self.yt_player.play_history_entry(e))
+        btn = self.yt_history_btn
+        menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
+
+    def _on_media_key(self, action: str):
+        if action == "play_pause":
+            self.yt_player.toggle_pause()
+        elif action == "stop":
+            self.yt_player.stop()
+
     def _on_yt_state(self, state: str):
+        if hasattr(self, "media_key_worker"):
+            self.media_key_worker.active = state in ("loading", "playing", "paused")
         if state == "playing":
             self.yt_play_btn.setText("⏸")
             self.yt_bar.show()
@@ -1828,10 +2406,14 @@ class SearchLauncher(QMainWindow):
         curr_key = self._get_current_tab_key()
         query = self.search_bar.text().strip()
 
-        if curr_key == "music" and query.lower().startswith("yt:"):
-            yt_q = query[3:].strip()
+        yt_q = _youtube_query(query)
+        if yt_q is not None:
             if yt_q:
                 self.yt_player.play_youtube_search(yt_q)
+            return
+
+        if self._artist_view_active():
+            self._play_artist_item(self.artist_tracks.currentItem())
             return
 
         visible_cards = [c for c in self._all_cards if not c.isHidden()]
@@ -1898,6 +2480,17 @@ class SearchLauncher(QMainWindow):
                 self.hide_launcher()
                 return True
 
+            # Artist view: arrows move in the song list
+            if source is self.search_bar and self._artist_view_active() and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                tl = self.artist_tracks
+                cnt = tl.topLevelItemCount()
+                if cnt:
+                    cur = tl.indexOfTopLevelItem(tl.currentItem()) if tl.currentItem() else -1
+                    cur = min(cnt - 1, cur + 1) if key == Qt.Key.Key_Down else max(0, cur - 1)
+                    tl.setCurrentItem(tl.topLevelItem(cur))
+                    tl.scrollToItem(tl.currentItem())
+                return True
+
             # Search-bar specific keys
             if source is self.search_bar:
                 if key == Qt.Key.Key_Tab and not (mods & Qt.KeyboardModifier.ControlModifier):
@@ -1947,7 +2540,52 @@ class SearchLauncher(QMainWindow):
         else:
             self.show_launcher()
 
+    def _watched_app_dirs(self) -> list[str]:
+        dirs = []
+        for env, rel in (("ProgramData", r"Microsoft\Windows\Start Menu\Programs"),
+                         ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")):
+            base = os.path.join(os.environ.get(env, ""), rel)
+            if os.path.isdir(base):
+                for root, subdirs, _f in os.walk(base):
+                    dirs.append(root)
+                    if root.count(os.sep) - base.count(os.sep) >= 1:
+                        subdirs[:] = []
+        roots = self.config_mgr.roots
+        for key in ("games", "portable"):
+            base = roots.get(key) or ""
+            if os.path.isdir(base):
+                dirs.append(base)
+        return dirs
+
+    def _update_fs_watch(self):
+        try:
+            old = self._fs_watcher.directories()
+            if old:
+                self._fs_watcher.removePaths(old)
+            dirs = self._watched_app_dirs()
+            if dirs:
+                self._fs_watcher.addPaths(dirs)
+        except Exception:
+            pass
+
+    def _on_apps_dir_changed(self, _path: str):
+        self._apps_dirty = True
+        self._rescan_timer.start(2000)  # installers write many files: wait for calm
+
+    def _auto_rescan(self):
+        if not self._apps_dirty:
+            return
+        if self.isVisible() or self._modal_open:
+            return  # avoid wiping the user's search: done on hide / next show
+        self._apps_dirty = False
+        self._reload_content()
+        self._update_fs_watch()
+
     def show_launcher(self):
+        if getattr(self, "_apps_dirty", False) and not self._modal_open:
+            self._apps_dirty = False
+            self._reload_content()
+            self._update_fs_watch()
         self._last_show_ts = time.monotonic()
         self.show()
         self.raise_()
@@ -1956,11 +2594,26 @@ class SearchLauncher(QMainWindow):
         self.search_bar.setFocus()
         self.search_bar.selectAll()
 
-    def hide_launcher(self):
+    def hide_launcher(self, reset_search: bool = False):
         if self._modal_open:
             return
         self.hide()
         self._clear_artist_lock(refilter=True)
+        if getattr(self, "_apps_dirty", False):
+            self._rescan_timer.start(300)
+        if reset_search and self.search_bar.text():
+            self.search_bar.clear()  # textChanged refilters the list
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_size_save_timer") and self.isVisible():
+            self._size_save_timer.start(600)
+
+    def _save_window_size(self):
+        size = [self.width(), self.height()]
+        if self.config_mgr.config.get("window_size") != size:
+            self.config_mgr.config["window_size"] = size
+            self.config_mgr.save()
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.ActivationChange:
@@ -2020,8 +2673,31 @@ class SearchLauncher(QMainWindow):
             self.show_toast(f"'{app_name}' masqué !")
 
     def _open_settings(self):
+        # Non-modal: clicking a launcher page (or Ctrl+Tab) closes the settings
+        if getattr(self, "_settings_dlg", None) is not None:
+            self._settings_dlg.raise_()
+            self._settings_dlg.activateWindow()
+            return
         dlg = SettingsDialog(self.config_mgr, self.palette, self)
-        self.run_modal_dialog(dlg)
+        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._current_always_on_top)
+        dlg.setModal(False)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._settings_dlg = dlg
+        self._modal_open = True
+
+        def _closed(_r=0):
+            self._settings_dlg = None
+            self._modal_open = False
+            self._last_show_ts = time.monotonic()
+        dlg.finished.connect(_closed)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _close_settings_if_open(self, *_args):
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None:
+            dlg.reject()
 
     def _open_add_app(self):
         dlg = AddAppDialog(self.config_mgr, self.palette, self)
@@ -2031,6 +2707,8 @@ class SearchLauncher(QMainWindow):
         try:
             if hasattr(self, "hotkey_worker"):
                 self.hotkey_worker.stop()
+            if hasattr(self, "media_key_worker"):
+                self.media_key_worker.stop()
             if hasattr(self, "icon_loader"):
                 self.icon_loader.stop()
             if hasattr(self, "yt_player"):
@@ -2044,16 +2722,35 @@ class SearchLauncher(QMainWindow):
 # ======================================================================
 # Single-Instance Client Wakeup Helper
 # ======================================================================
-def _wake_existing_instance() -> bool:
-    sock = QLocalSocket()
-    sock.connectToServer(IPC_SERVER_NAME)
-    if sock.waitForConnected(150):
-        sock.write(b"SHOW")
-        sock.flush()
-        sock.waitForBytesWritten(150)
-        sock.disconnectFromServer()
+_INSTANCE_MUTEX = None
+
+
+def _acquire_single_instance() -> bool:
+    """Windows named mutex: atomic, survives a busy/frozen first instance."""
+    global _INSTANCE_MUTEX
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        _INSTANCE_MUTEX = k32.CreateMutexW(None, False, "Local\\UniversalLauncher_SingleInstance")
+        return k32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    except Exception:
         return True
-    return False
+
+
+def _wake_existing_instance(timeout_ms: int = 150) -> bool:
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while True:
+        sock = QLocalSocket()
+        sock.connectToServer(IPC_SERVER_NAME)
+        if sock.waitForConnected(300):
+            sock.write(b"SHOW")
+            sock.flush()
+            sock.waitForBytesWritten(300)
+            sock.disconnectFromServer()
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 # ======================================================================
@@ -2066,7 +2763,8 @@ if __name__ == "__main__":
     app.setFont(default_font)
     app.setQuitOnLastWindowClosed(False)
 
-    if _wake_existing_instance():
+    if not _acquire_single_instance():
+        _wake_existing_instance(timeout_ms=5000)  # first one may still be starting up
         sys.exit(0)
 
     launcher = SearchLauncher()

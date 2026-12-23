@@ -9,21 +9,134 @@ Headless Ad-Free YouTube Audio Search & Embedded Player.
   play/pause, stop, seek, volume, and live elapsed / total duration tracking.
 - Thread-safe: all worker updates marshal back to Qt's main thread via pyqtSignal.
 """
+import glob
 import json
 import os
 import shutil
 import subprocess
 import threading
+import time
+import unicodedata
+import re
 import urllib.request
-from PyQt6.QtCore import QObject, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 
 try:
-    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+    from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
     HAS_QT_MULTIMEDIA = True
 except Exception:
     HAS_QT_MULTIMEDIA = False
 
 CREATE_NO_WINDOW = 0x08000000
+
+# Local audio cache: streaming googlevideo URLs directly in QMediaPlayer dies after
+# ~30 s (throttled range requests) and restarts from 0, so we download first.
+YT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "yt")
+YT_CACHE_MAX_FILES = 30
+YT_HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "yt_history.json")
+YT_HISTORY_MAX = 100
+SEARCH_DEBOUNCE_MS = 400
+
+
+def load_history() -> list[dict]:
+    """Most recent first: [{video_id, title, uploader, duration, query, played_at}]."""
+    try:
+        with open(YT_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return [e for e in data if isinstance(e, dict) and e.get("video_id")]
+    except Exception:
+        return []
+
+
+def add_to_history(track: dict, query: str = "") -> list[dict]:
+    vid = track.get("video_id")
+    if not vid:
+        return load_history()
+    hist = [e for e in load_history() if e.get("video_id") != vid]
+    hist.insert(0, {
+        "video_id": vid,
+        "title": track.get("title") or "",
+        "uploader": track.get("uploader") or "",
+        "duration": float(track.get("duration") or 0),
+        "query": query,
+        "played_at": int(time.time()),
+    })
+    hist = hist[:YT_HISTORY_MAX]
+    try:
+        os.makedirs(os.path.dirname(YT_HISTORY_FILE), exist_ok=True)
+        tmp = YT_HISTORY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(hist, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, YT_HISTORY_FILE)
+    except Exception:
+        pass
+    return hist
+
+
+def _prune_cache(keep: str = ""):
+    try:
+        files = [f for f in glob.glob(os.path.join(YT_CACHE_DIR, "*")) if os.path.isfile(f)]
+        files.sort(key=os.path.getmtime, reverse=True)
+        for f in files[YT_CACHE_MAX_FILES:]:
+            if os.path.abspath(f) != os.path.abspath(keep):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+def _find_cached(video_id: str) -> str:
+    if not video_id:
+        return ""
+    for f in glob.glob(os.path.join(YT_CACHE_DIR, f"{glob.escape(video_id)}.*")):
+        if os.path.isfile(f) and not f.endswith((".part", ".ytdl")) and os.path.getsize(f) > 0:
+            return f
+    return ""
+
+
+def _norm(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text or "")
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    t = re.sub(r"\b(vevo|official|- topic|topic)\b", " ", t)
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+def _channel_matches(channel: str, artist_n: str) -> bool:
+    c = _norm(channel)
+    return bool(artist_n) and (c == artist_n or c.startswith(artist_n + " "))
+
+
+def detect_artist(query: str, entries: list) -> bool:
+    """True if the query looks like an artist name: >=3 of the top results come from its channel."""
+    q = _norm(query)
+    hits = sum(1 for e in entries[:12] if _channel_matches(e.get("channel") or e.get("uploader") or "", q))
+    return hits >= 3
+
+
+def popular_tracks(query: str, entries: list, limit: int = 30) -> list[dict]:
+    """Artist songs sorted by views (official channel first, no full albums/concerts)."""
+    q = _norm(query)
+    out, seen = [], set()
+    for e in entries:
+        vid = e.get("id")
+        title = e.get("title") or ""
+        ch = e.get("channel") or e.get("uploader") or ""
+        dur = float(e.get("duration") or 0)
+        if not vid or (dur and dur > 12 * 60):
+            continue
+        if not (_channel_matches(ch, q) or _norm(title).startswith(q)):
+            continue
+        key = re.sub(r"\(.*?\)|\[.*?\]", "", _norm(title.split(" - ", 1)[-1])).strip()
+        key = re.sub(r"\b(official|video|audio|lyrics?|clip|music|hq|hd|ft|feat)\b.*", "", key).strip() or key
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"video_id": vid, "title": title, "uploader": ch, "duration": dur,
+                    "views": int(e.get("view_count") or 0)})
+    out.sort(key=lambda t: t["views"], reverse=True)
+    return out[:limit]
 
 
 def format_duration(seconds: float) -> str:
@@ -63,10 +176,13 @@ class YouTubeAudioPlayer(QObject):
     playback_error = pyqtSignal(str)
     progress_updated = pyqtSignal(int, int)  # (position_ms, duration_ms)
     state_changed = pyqtSignal(str)          # "loading" | "playing" | "paused" | "stopped"
+    history_changed = pyqtSignal()
+    artist_found = pyqtSignal(str, list)     # (artist query, popular tracks)
 
     _resolved_internal = pyqtSignal(int, dict)
     _error_internal = pyqtSignal(int, str)
     _sponsors_internal = pyqtSignal(int, list)
+    _artist_internal = pyqtSignal(int, str, list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,10 +193,16 @@ class YouTubeAudioPlayer(QObject):
         self._ffplay_proc = None
         self._player = None
         self._audio_output = None
+        self._yt_proc = None
+        self._pending_query = ""
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.timeout.connect(self._launch_pending_search)
 
         self._resolved_internal.connect(self._on_resolved)
         self._error_internal.connect(self._on_error)
         self._sponsors_internal.connect(self._on_sponsors_loaded)
+        self._artist_internal.connect(self._on_artist_found)
 
         if HAS_QT_MULTIMEDIA:
             self._player = QMediaPlayer(self)
@@ -93,6 +215,28 @@ class YouTubeAudioPlayer(QObject):
             self._player.playbackStateChanged.connect(self._on_qt_state)
             self._player.mediaStatusChanged.connect(self._on_qt_media_status)
             self._player.errorOccurred.connect(self._on_qt_error)
+
+            # QAudioOutput stays bound to the device that was default at startup:
+            # if Windows switches output (headset, VB-Cable...), sound goes nowhere.
+            self._media_devices = QMediaDevices(self)
+            self._media_devices.audioOutputsChanged.connect(self._sync_audio_device)
+
+    def _sync_audio_device(self):
+        if not self._audio_output:
+            return
+        try:
+            default = QMediaDevices.defaultAudioOutput()
+            if not default.isNull() and default.id() != self._audio_output.device().id():
+                self._audio_output.setDevice(default)
+            if self._audio_output.isMuted():
+                self._audio_output.setMuted(False)
+        except Exception:
+            pass
+
+    def _qt_play(self, url: str):
+        self._sync_audio_device()
+        self._player.setSource(QUrl.fromLocalFile(url) if os.path.exists(url) else QUrl(url))
+        self._player.play()
 
     @property
     def current_track(self) -> dict | None:
@@ -109,29 +253,110 @@ class YouTubeAudioPlayer(QObject):
         return self._ffplay_proc is not None and self._ffplay_proc.poll() is None
 
     def play_youtube_search(self, query: str):
+        """Debounced: a burst of requests only launches the last one."""
         query = (query or "").strip()
         if not query:
+            return
+
+        # Same search again: keep the current track instead of re-querying YouTube.
+        if self._pending_query == query and (self._debounce.isActive() or
+                                             (self._yt_proc and self._yt_proc.poll() is None)):
+            return
+        last = getattr(self, "_last_artist", None)
+        if last and last[0] == query:
+            self.artist_found.emit(last[1], last[2])
+            return
+        cur = self._current_track
+        if cur and cur.get("video_id") and getattr(self, "_resolved_query", None) == query:
+            if self._player and self._player.playbackState() == QMediaPlayer.PlaybackState.PausedState:
+                self._player.play()
+            elif not self.is_active():
+                self.toggle_pause()
             return
 
         if not shutil.which("yt-dlp"):
             self.playback_error.emit("yt-dlp introuvable dans le PATH Windows.")
             return
 
-        self._request_id += 1
-        req_id = self._request_id
+        self._request_id += 1  # invalidates any in-flight search immediately
+        self._kill_search_proc()
+        self._pending_query = query
         self.search_started.emit(query)
         self.state_changed.emit("loading")
+        self._debounce.start(SEARCH_DEBOUNCE_MS)
+
+    def play_history_entry(self, entry: dict):
+        """Replays a history entry: from the local cache if present, else re-download by id."""
+        vid = (entry or {}).get("video_id") or ""
+        if not vid:
+            return
+        cached = _find_cached(vid)
+        if cached:
+            self._debounce.stop()
+            self._kill_search_proc()
+            self._request_id += 1
+            track = {
+                "title": entry.get("title") or vid,
+                "uploader": entry.get("uploader") or "YouTube",
+                "duration": float(entry.get("duration") or 0),
+                "duration_string": format_duration(entry.get("duration") or 0),
+                "url": cached,
+                "video_id": vid,
+            }
+            self._query_for_req = entry.get("query", "")
+            self._on_resolved(self._request_id, track)
+        else:
+            self.play_youtube_search(f"https://www.youtube.com/watch?v={vid}")
+
+    def _kill_search_proc(self):
+        proc = self._yt_proc
+        self._yt_proc = None
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _launch_pending_search(self):
+        query = self._pending_query
+        req_id = self._request_id
+        self._query_for_req = query
+        is_url = query.startswith(("http://", "https://"))
+        force_artist = query[:1] in ("@", ":")
+        if force_artist:
+            query = query[1:].strip()
+        target = query if is_url else f"ytsearch1:{query}"
 
         def _worker():
+            nonlocal target
+            proc = None
             try:
+                if not is_url:
+                    entries = self._flat_search(req_id, query, 25)
+                    if req_id != self._request_id:
+                        return
+                    if force_artist or detect_artist(query, entries):
+                        tracks = popular_tracks(query, entries)
+                        if tracks:
+                            self._artist_internal.emit(req_id, query, tracks)
+                            return
+                        if force_artist:
+                            self._error_internal.emit(req_id, f"Aucun titre trouvé pour l'artiste « {query} ».")
+                            return
+                    if entries and entries[0].get("id"):
+                        target = f"https://www.youtube.com/watch?v={entries[0]['id']}"
+                os.makedirs(YT_CACHE_DIR, exist_ok=True)
                 cmd = [
                     "yt-dlp",
                     "--no-playlist",
                     "--no-warnings",
                     "--ignore-config",
                     "--dump-single-json",
+                    "--no-simulate",
+                    "--no-progress",
                     "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                    f"ytsearch1:{query}",
+                    "-o", os.path.join(YT_CACHE_DIR, "%(id)s.%(ext)s"),
+                    target,
                 ]
                 proc = subprocess.Popen(
                     cmd,
@@ -142,7 +367,11 @@ class YouTubeAudioPlayer(QObject):
                     errors="replace",
                     creationflags=CREATE_NO_WINDOW,
                 )
-                out, err = proc.communicate(timeout=20)
+                if req_id != self._request_id:
+                    proc.kill()
+                    return
+                self._yt_proc = proc
+                out, err = proc.communicate(timeout=180)
                 if req_id != self._request_id:
                     return
                 if proc.returncode != 0 or not out.strip():
@@ -155,9 +384,16 @@ class YouTubeAudioPlayer(QObject):
                 else:
                     info = payload
 
-                if not info or not info.get("url"):
-                    self._error_internal.emit(req_id, "Flux audio YouTube indisponible.")
+                vid_id = (info or {}).get("id") or ""
+                local_path = _find_cached(vid_id)
+                if not local_path:
+                    self._error_internal.emit(req_id, "Téléchargement audio YouTube impossible.")
                     return
+                try:
+                    os.utime(local_path, None)
+                except OSError:
+                    pass
+                _prune_cache(keep=local_path)
 
                 dur_sec = float(info.get("duration") or 0)
                 dur_str = info.get("duration_string") or format_duration(dur_sec)
@@ -166,8 +402,8 @@ class YouTubeAudioPlayer(QObject):
                     "uploader": info.get("uploader") or info.get("channel") or "YouTube",
                     "duration": dur_sec,
                     "duration_string": dur_str,
-                    "url": info.get("url"),
-                    "video_id": info.get("id") or "",
+                    "url": local_path,
+                    "video_id": vid_id,
                 }
                 self._resolved_internal.emit(req_id, track)
 
@@ -179,14 +415,49 @@ class YouTubeAudioPlayer(QObject):
                         self._sponsors_internal.emit(req_id, segs)
             except subprocess.TimeoutExpired:
                 try:
-                    proc.kill()
+                    if proc:
+                        proc.kill()
                 except Exception:
                     pass
                 self._error_internal.emit(req_id, "Délai dépassé lors de la recherche YouTube.")
             except Exception as e:
-                self._error_internal.emit(req_id, f"Erreur YouTube : {e}")
+                if req_id == self._request_id:
+                    self._error_internal.emit(req_id, f"Erreur YouTube : {e}")
 
         threading.Thread(target=_worker, name="YouTubeSearchWorker", daemon=True).start()
+
+    def _flat_search(self, req_id: int, query: str, count: int) -> list:
+        """Fast metadata-only search (no download)."""
+        try:
+            proc = subprocess.Popen(
+                ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
+                 "--ignore-config", f"ytsearch{count}:{query}"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+            if req_id != self._request_id:
+                proc.kill()
+                return []
+            self._yt_proc = proc
+            out, _ = proc.communicate(timeout=60)
+            return [e for e in (json.loads(out).get("entries") or []) if isinstance(e, dict)]
+        except Exception:
+            return []
+
+    def _on_artist_found(self, req_id: int, artist: str, tracks: list):
+        if req_id != self._request_id:
+            return
+        self._pending_query = ""
+        self._last_artist = (getattr(self, "_query_for_req", artist), artist, tracks)
+        # Do not touch the music currently playing: just report its real state.
+        if self._player:
+            self._on_qt_state(self._player.playbackState())
+        else:
+            self.state_changed.emit("playing" if self.is_active() else "stopped")
+        self.artist_found.emit(artist, tracks)
+
+    def play_video_id(self, video_id: str, query: str = ""):
+        """Plays one specific video (cache first)."""
+        self.play_history_entry({"video_id": video_id, "query": query or video_id})
 
     def play_local_file(self, path: str, title: str = "", artist: str = "", duration: float = 0.0):
         if not path or not os.path.exists(path):
@@ -207,8 +478,7 @@ class YouTubeAudioPlayer(QObject):
         self._duration_ms = int(duration * 1000) if duration else 0
         self.track_loaded.emit(track)
         if self._player:
-            self._player.setSource(QUrl.fromLocalFile(path))
-            self._player.play()
+            self._qt_play(path)
         else:
             self._start_ffplay(path)
 
@@ -218,12 +488,15 @@ class YouTubeAudioPlayer(QObject):
         self._stop_ffplay()
         self._sponsor_segments = []
         self._current_track = track
+        self._resolved_query = getattr(self, "_query_for_req", "")
         self._duration_ms = int(float(track.get("duration") or 0) * 1000)
         self.track_loaded.emit(track)
+        if track.get("video_id"):
+            add_to_history(track, getattr(self, "_query_for_req", ""))
+            self.history_changed.emit()
 
         if self._player:
-            self._player.setSource(QUrl(track["url"]))
-            self._player.play()
+            self._qt_play(track["url"])
         else:
             self._start_ffplay(track["url"])
 
@@ -272,12 +545,10 @@ class YouTubeAudioPlayer(QObject):
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self._player.pause()
         elif self._player.playbackState() == QMediaPlayer.PlaybackState.PausedState:
+            self._sync_audio_device()
             self._player.play()
         elif self._current_track and self._current_track.get("url"):
-            url = self._current_track["url"]
-            qurl = QUrl.fromLocalFile(url) if os.path.exists(url) else QUrl(url)
-            self._player.setSource(qurl)
-            self._player.play()
+            self._qt_play(self._current_track["url"])
 
     def seek_ms(self, pos_ms: int):
         if self._player and self._player.isSeekable():
@@ -289,6 +560,8 @@ class YouTubeAudioPlayer(QObject):
 
     def stop(self):
         self._request_id += 1
+        self._debounce.stop()
+        self._kill_search_proc()
         self._sponsor_segments = []
         if self._player:
             self._player.stop()

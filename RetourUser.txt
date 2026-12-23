@@ -1,55 +1,24 @@
-Possibilité de parcourir pour choisir les emplacement de chaque
-Quand recherche dans les notes avec . avant et que j'ouvre le fichier precharger la recherche avec les fleches pour aller a n'importe lequel du fichier, mettre en gras a chaque fois
-
-QUand je suis en theme sombre ca marche au top en mode clair le texte est tres peu visible
-Dans les parametres mettre au demarrage en fera parti
-Ameliorer l'ui des réglages qui n'es pas super esthetique
 Pouvoir rechercher avec le titre ou le nom d'artiste, si je tabule, cela prend le premier artiste de la liste et les prochains mot rechercheront directement dans cet artiste
-DISCOVER j'avias trier par categorie readapte le au formatage necessaire du launcher sans perdre d'info et en ajoutant l'idée des categorie
+Recherche yt launcher
+=== Modifications (2026-12-17, 4e passe) ===
+- Listes déroulantes (Thème, Type d'app) : la liste ouverte était noire avec texte sombre (popup natif Windows 11). Elle suit maintenant le thème : fond du thème, texte lisible, survol et sélection en couleur accent.
+- Mode Clair / Sombre : interrupteur animé (style iPhone) "☀ Clair ⬤ Sombre 🌙" à côté du thème.
+- Raccourci de démarrage : bouton "⌨ Win + Espace (cliquer pour changer)". On clique puis on appuie sur la combinaison voulue (ex. Ctrl+Alt+K, F8...), Échap annule. Les boutons Win+Espace / Alt+Espace restent comme raccourcis.
+- Ordre des onglets : glisser fluide. La ligne suit la souris avec une ombre, les autres glissent en douceur pour lui faire de la place, et elle se pose dans son emplacement avec une animation.
 
-Est ce ajoutable une recherche YouTube et un lecteur directmeent dedans, si ca ne trouve pas la musique ca prend la premiere musique sur yt et la lance, je veux juste voir la durée de mon coté donc pas besoin d'interface web, avoir un adblock integré
+=== Modifications (2026-12-17, 5e passe) ===
+- Musique : covers beaucoup plus grandes (84 px au lieu de 40, chargées en haute résolution), à gauche de la carte, texte à droite.
+- Recherche par artiste (Tab) : chaque album affiche ses titres ("♪ Titre 1 · Titre 2 ..."). Si on tape en plus un mot, les titres qui correspondent sont montrés en premier. Marche aussi pour la recherche normale dans Musique.
+- "yt" au début de la recherche lance YouTube, depuis n'importe quel onglet : "yt ma chanson", "yt: ma chanson" ou "yt:ma chanson" puis Entrée (ou le bouton "▶ YouTube : ...").
 
+=== Modifications (2026-12-17, 6e passe) ===
+- Recherche par artiste (Tab sur un artiste) : au lieu des cartes d'albums, une vue artiste. Nom de l'artiste en grand en haut, puis une ligne d'infos (nb titres, albums, durée totale), puis tous ses titres alignés verticalement en colonnes : n°, Titre, Album, Durée.
+- Taper filtre les titres (ou les albums). ↑↓ choisit le titre, Entrée (ou double-clic) l'écoute. Clic sur le badge artiste / Retour arrière / changer d'onglet = retour normal.
+- Les cartes d'albums ne répètent plus le nom de l'artiste + titres en mode artiste.
 
-Le raccourci ne marche pas ou une fois sur 2 et il met du temps a s'afficher, essaie de faire fonctionner
-
-========================================================
---- POINTS COMPRIS ET ACTIONS A MENER ---
-========================================================
-[x] Correction Crash 'resolve_shortcut' : Alias 'resolve_shortcut = resolve_lnk' dans 'lnk_resolver.py' + résolution binaire MS-SHLLINK ultra-rapide (<0.1ms).
-[x] Optimisation Fluidite & Vitesse : Chargement asynchrone des icônes hors thread UI ('IconLoaderWorker' + '_PIXMAP_CACHE'), styles CSS centralisés, chargement paresseux des onglets, et instance unique IPC ('QLocalServer').
-[x] Suppression Avertissement Systray : Icône système ('SP_ComputerIcon') définie sur 'QSystemTrayIcon'.
-[x] Masquage Fenetre CMD : Lancement via 'venv\Scripts\pythonw.exe' dans 'Launcher.ahk' et 'Lancer_Projet.bat' sans console noire.
-[x] Visuel Logos : Extraction Win32 pure via 'ExtractIconExW' / 'SHGetFileInfoW' sans 'SHGFI_LINKOVERLAY' après résolution '.lnk'/'.url' -> zéro flèche de raccourci.
-[x] Sélecteurs de Chemins : Boutons 'Parcourir…' (Dossier / Fichier) initialisés sur le dossier courant pour chaque emplacement dans les paramètres.
-[x] Stabilité Paramètres : Correction des crashes lors de l'application des répertoires (nettoyage des cartes, garde '_alive' sur les favicons async, validation db_path, mise à jour hotkey/always_on_top).
-[x] Fiabilité Win + Espace :
-  - Remplacement de 'pynput' par un hook Win32 natif 'WH_KEYBOARD_LL' ('hotkey_manager.py') avec suppression du switcher Windows et masque Menu Démarrer ('VK_MASK').
-  - Activation au premier plan fiable via 'AttachThreadInput' + 'AllowSetForegroundWindow' + 'SetForegroundWindow' (fini le double appui ou retour CMD).
-  - Gestion 'ActivationChange' différée avec garde modale et grâce post-affichage, plus pré-création HWND pour affichage instantané (~26 ms).
-[x] Performance & Navigation :
-  - Filtrage optimisé avec 'setUpdatesEnabled(False)' et mise en surbrillance O(1).
-  - Bascule 'Ctrl + Tab' et 'Ctrl + Shift + Tab' interceptée globalement sans conflit et sans latence.
-[x] Recherche Plein Texte dans les Notes :
-  - En préfixant par '.' (ex: '.projet'), recherche plein texte avec extrait dans les fichiers '.md', '.txt', '.json', '.docx', '.odt' (cache mtime/size).
-[x] Outils Administrateur Locaux :
-  - 'Invite de commandes (Admin)' et 'PowerShell (Admin)' corrigés (bug d'élévation dans '_load_icon' déplacé proprement dans 'launch()' via 'ShellExecuteW("runas")', icônes System32 extraites).
-[x] Correction Bug Thème Qt :
-  - Taille de police explicite (10pt) sur 'QApplication', 'QComboBox', et QSS pour supprimer 'QFont::setPointSize: Point size <= 0'.
-[x] Contraste Thème Clair :
-  - Synchronisation de 'QApplication.setPalette' ('build_qt_palette') + palette claire contrastée (#0f172a / #1e293b sur #ffffff / #eef2f6) sur toute l'interface.
-[x] Démarrage Automatique :
-  - Case à cocher 'Lancer automatiquement au démarrage de Windows' créant un raccourci '.lnk' silencieux vers 'pythonw.exe' dans Startup.
-[x] Esthétique des Réglages :
-  - Interface des paramètres modernisée avec cartes '#SettingsCard', badge opacité en direct, préréglages raccourci et boutons stylisés.
-[x] Tabulation Musique Intelligente :
-  - Recherche multi-mots (titre, album, artiste) + 'Tab' verrouillant l'artiste exact sous forme de badge cliquable '[🎤 Artiste ✕]'.
-[x] Compatibilité Discover (Autres apps.md / Applications & Logithèque.md) :
-  - Résolution automatique de secours vers 'Applications & Logithèque.md', conservation des 169 apps dans leurs 15 catégories d'origine, dialogue détaillé sans troncature, et support 'add_note()'.
-[x] Lecteur YouTube Audio Sans Pub (Headless) :
-  - Recherche automatique via 'yt-dlp' ('ytsearch1:') si aucun résultat local (ou préfixe 'yt:'), lecture audio directe sans pub via 'QMediaPlayer' (fallback 'ffplay') + SponsorBlock, barre intégrée avec titre, durée en direct ('MM:SS / MM:SS'), curseur de progression, Pause/Reprendre et Stop.
-
-========================================================
---- REPONSES AUX QUESTIONS POSEES ---
-========================================================
-* Est-ce possible d'ajouter une recherche YouTube avec lecteur direct sans pub et sans interface web ?
-  -> Oui, c'est parfaitement intégré. Lorsque vous recherchez un titre dans l'onglet Musique et qu'aucun fichier local ne correspond, appuyer sur Entrée lance automatiquement la recherche du premier morceau YouTube via yt-dlp et démarre le flux audio pur en arrière-plan sans publicité (Ad-Block natif). Le Launcher affiche directement le titre et la durée dans la barre inférieure avec un bouton de contrôle.
+=== Modifications (2026-12-18) ===
+- Son YouTube : le lecteur suit maintenant la sortie audio Windows par défaut (casque, VB-Cable...). Avant, il restait sur la sortie active au démarrage du launcher, donc plus de son si la sortie changeait.
+- Refaire la même recherche YouTube ne relance plus YouTube : la musique en cours continue (ou reprend si elle était en pause).
+- YouTube artiste : si la recherche est un nom d'artiste (ex. "yt angele"), une liste déroulante de ses titres les plus populaires (triés par vues) s'affiche sous la barre, on clique pour écouter. La musique en cours continue pendant la recherche. Forcer le mode artiste : "yt @nom" (ou "yt ::nom").
+- Une seule instance : verrou Windows (mutex). Relancer le launcher ne crée plus de 2e fenêtre, même si le premier est occupé ou en train de démarrer ; il réaffiche simplement celui qui tourne.
+- Liste des apps à jour automatiquement : le menu Démarrer et les dossiers Jeux / Portable sont surveillés. Une app installée ou supprimée apparaît sans redémarrer (mise à jour quand le launcher est caché, ou à sa prochaine ouverture pour ne pas effacer la recherche en cours).
