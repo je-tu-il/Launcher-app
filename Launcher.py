@@ -36,6 +36,7 @@ from styles import (
     build_app_stylesheet, build_dialog_stylesheet, build_menu_stylesheet,
     build_qt_palette, get_palette, THEME_FAMILIES, theme_family_of
 )
+from vlc_bridge import VlcBridge
 from youtube_player import YouTubeAudioPlayer, format_duration, load_history
 
 WINDOW_WIDTH = 860
@@ -637,6 +638,10 @@ class AppCard(QFrame):
         win = self.window()
         if self.mode == "music":
             if hasattr(win, "run_modal_dialog"):
+                # A single song: play it, no panel to pick from
+                tracks = self.app_data.get("tracks") or []
+                if len(tracks) == 1 and win.play_music_track(tracks[0], self.app_data.get("category", "")):
+                    return
                 query = win.search_bar.text().strip()
                 dlg = AlbumDialog(self.app_data, win.palette, player=win.yt_player, highlight_query=query, parent=win)
                 win.run_modal_dialog(dlg)
@@ -1565,8 +1570,17 @@ class SearchLauncher(QMainWindow):
         self.hotkey_worker.hotkey_pressed.connect(self.toggle_visibility)
         self.hotkey_worker.start()
 
-        # Global Windows media keys (Play/Pause, Stop) for the YouTube/local player
-        self.media_key_worker = MediaKeyWorker()
+        # Global Windows media keys, shared with the headless VLC (last one to play gets them)
+        self.vlc_bridge = VlcBridge(parent=self)
+        self.vlc_bridge.vlc_took_over.connect(self.yt_player.pause)
+        self.vlc_bridge.start()
+        self.yt_player.track_ended.connect(self.vlc_bridge.release)
+        # Stopped for a while: other players (Spotify, browser...) get their keys back
+        self._keys_release_timer = QTimer(self)
+        self._keys_release_timer.setSingleShot(True)
+        self._keys_release_timer.setInterval(10 * 60 * 1000)
+        self._keys_release_timer.timeout.connect(self.vlc_bridge.release)
+        self.media_key_worker = MediaKeyWorker(lambda: self.vlc_bridge.owns_keys)
         self.media_key_worker.media_key.connect(self._on_media_key)
         self.media_key_worker.start()
 
@@ -1684,6 +1698,14 @@ class SearchLauncher(QMainWindow):
         bar_layout = QHBoxLayout(self.yt_bar)
         bar_layout.setContentsMargins(12, 4, 12, 4)
         bar_layout.setSpacing(10)
+
+        self.yt_prev_btn = QPushButton("⏮")
+        self.yt_prev_btn.setObjectName("YtControlBtn")
+        self.yt_prev_btn.setFixedSize(32, 30)
+        self.yt_prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.yt_prev_btn.setToolTip("Revenir au début de la musique")
+        self.yt_prev_btn.clicked.connect(self.yt_player.restart)
+        bar_layout.addWidget(self.yt_prev_btn)
 
         self.yt_play_btn = QPushButton("⏸")
         self.yt_play_btn.setObjectName("YtControlBtn")
@@ -2228,9 +2250,26 @@ class SearchLauncher(QMainWindow):
                         # Already locked on this artist: keep current search text intact
                         self.search_bar.setFocus()
                         return True
+                    tracks = self._artist_track_list(artist)
+                    if len(tracks) == 1 and self.play_music_track(tracks[0], artist):
+                        return True
                     self._lock_artist(artist)
                     return True
         return False
+
+    def _artist_track_list(self, artist: str) -> list[dict]:
+        key = artist.lower()
+        return [tr for alb in self.config_mgr.data.get("music", [])
+                if (alb.get("category") or "").lower() == key for tr in alb.get("tracks", [])]
+
+    def play_music_track(self, track: dict, artist: str = "") -> bool:
+        path = (track or {}).get("path")
+        if not path or not os.path.exists(path):
+            return False
+        self.yt_player.play_local_file(path, title=track.get("name", ""),
+                                       artist=track.get("artist") or artist,
+                                       duration=float(track.get("duration") or 0.0))
+        return True
 
     def _lock_artist(self, artist: str):
         self._artist_lock = artist.lower()
@@ -2338,6 +2377,9 @@ class SearchLauncher(QMainWindow):
             self.yt_title_lbl.setText(f"▶ {cur.get('title', 'Audio')}")
         elif not self.yt_player.is_active():
             self.yt_bar.hide()
+        if len(tracks) == 1:
+            self.yt_player.play_video_id(tracks[0]["video_id"], artist)
+            return
         menu = QMenu(self)
         menu.setStyleSheet("QMenu { menu-scrollable: 1; }")
         head = menu.addAction(f"🎤 {artist} — titres populaires")
@@ -2381,17 +2423,24 @@ class SearchLauncher(QMainWindow):
             self.yt_player.toggle_pause()
         elif action == "stop":
             self.yt_player.stop()
+        elif action == "previous":
+            self.yt_player.restart()
+        elif action == "next" and self.vlc_bridge.vlc_state:
+            # VLC receives the key too and moves on: leave it the floor
+            self.yt_player.pause()
+            self.vlc_bridge.release()
 
     def _on_yt_state(self, state: str):
-        if hasattr(self, "media_key_worker"):
-            self.media_key_worker.active = state in ("loading", "playing", "paused")
         if state == "playing":
+            self._keys_release_timer.stop()
+            self.vlc_bridge.launcher_started()
             self.yt_play_btn.setText("⏸")
             self.yt_bar.show()
         elif state == "paused":
             self.yt_play_btn.setText("▶")
         elif state == "stopped":
             self.yt_play_btn.setText("▶")
+            self._keys_release_timer.start()
 
     def _on_yt_error(self, message: str):
         self.show_toast(message)
@@ -2709,6 +2758,8 @@ class SearchLauncher(QMainWindow):
                 self.hotkey_worker.stop()
             if hasattr(self, "media_key_worker"):
                 self.media_key_worker.stop()
+            if hasattr(self, "vlc_bridge"):
+                self.vlc_bridge.stop()
             if hasattr(self, "icon_loader"):
                 self.icon_loader.stop()
             if hasattr(self, "yt_player"):

@@ -396,24 +396,45 @@ VK_MEDIA_PLAY_PAUSE = 0xB3
 _MEDIA_KEYS = {
     VK_MEDIA_PLAY_PAUSE: "play_pause",
     VK_MEDIA_STOP: "stop",
+    VK_MEDIA_PREV_TRACK: "previous",
+    VK_MEDIA_NEXT_TRACK: "next",
 }
 
 
 class MediaKeyWorker(QObject):
     """
-    Global Windows media keys (Play/Pause, Stop) via a WH_KEYBOARD_LL hook.
-    Keys are only intercepted while `active` is True (i.e. our player has a track),
-    otherwise they pass through untouched to Spotify, browsers, etc.
+    Global Windows media keys via a WH_KEYBOARD_LL hook.
+    Keys are only intercepted while `is_active()` is True (our player was the last one
+    to play), otherwise they pass through untouched to VLC, Spotify, browsers, etc.
+    "next" always passes through: the launcher has no next track, so it hands over to VLC.
     """
-    media_key = pyqtSignal(str)  # "play_pause" | "stop"
+    media_key = pyqtSignal(str)  # "play_pause" | "stop" | "previous" | "next"
 
-    def __init__(self):
+    def __init__(self, is_active=lambda: False):
         super().__init__()
-        self.active = False
+        self.is_active = is_active
+        self._swallowed = set()
         self._thread = None
         self._thread_id = 0
         self._hook_handle = None
         self._hook_proc_ref = None
+
+    def handle_key(self, vk: int, action: str, down: bool) -> bool:
+        """True if the key must not reach other programs. A key-up follows the fate of its key-down."""
+        if not down:
+            if vk in self._swallowed:
+                self._swallowed.discard(vk)
+                return True
+            return False
+        if vk in self._swallowed:
+            return True  # auto-repeat while held
+        if not self.is_active():
+            return False
+        self.media_key.emit(action)
+        if action == "next":
+            return False
+        self._swallowed.add(vk)
+        return True
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -437,13 +458,11 @@ class MediaKeyWorker(QObject):
         self._thread_id = _kernel32.GetCurrentThreadId()
 
         def _ll_proc(nCode, wParam, lParam):
-            if nCode == HC_ACTION and lParam and self.active:
+            if nCode == HC_ACTION and lParam:
                 kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 action = _MEDIA_KEYS.get(kb.vkCode)
-                if action:
-                    if wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                        self.media_key.emit(action)
-                    return 1  # swallow both down & up
+                if action and self.handle_key(kb.vkCode, action, wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)):
+                    return 1
             return _user32.CallNextHookEx(self._hook_handle, nCode, wParam, lParam)
 
         self._hook_proc_ref = HOOKPROC(_ll_proc)

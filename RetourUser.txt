@@ -22,3 +22,10 @@ Recherche yt launcher
 - YouTube artiste : si la recherche est un nom d'artiste (ex. "yt angele"), une liste déroulante de ses titres les plus populaires (triés par vues) s'affiche sous la barre, on clique pour écouter. La musique en cours continue pendant la recherche. Forcer le mode artiste : "yt @nom" (ou "yt ::nom").
 - Une seule instance : verrou Windows (mutex). Relancer le launcher ne crée plus de 2e fenêtre, même si le premier est occupé ou en train de démarrer ; il réaffiche simplement celui qui tourne.
 - Liste des apps à jour automatiquement : le menu Démarrer et les dossiers Jeux / Portable sont surveillés. Une app installée ou supprimée apparaît sans redémarrer (mise à jour quand le launcher est caché, ou à sa prochaine ouverture pour ne pas effacer la recherche en cours).
+
+=== Modifications (2026-12-23) ===
+- Artiste avec une seule musique : Tab ou clic lance directement la musique, sans ouvrir de panneau.
+- Touche "piste précédente" (et bouton ⏮ dans la barre) : revient au début de la musique en cours.
+- Après Stop, la touche Lecture reprend la musique là où elle était (pendant 10 min, ensuite les touches sont rendues aux autres applications).
+- VLC sans fenêtre : les touches vont au dernier des deux qui a joué, et ils ne jouent jamais en même temps. "Piste suivante" rend la main à VLC.
+- A FAIRE : quitter puis relancer le Launcher pour charger cette version.

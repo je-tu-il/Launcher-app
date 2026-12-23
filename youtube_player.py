@@ -177,6 +177,7 @@ class YouTubeAudioPlayer(QObject):
     progress_updated = pyqtSignal(int, int)  # (position_ms, duration_ms)
     state_changed = pyqtSignal(str)          # "loading" | "playing" | "paused" | "stopped"
     history_changed = pyqtSignal()
+    track_ended = pyqtSignal()               # played to the end (not stopped by the user)
     artist_found = pyqtSignal(str, list)     # (artist query, popular tracks)
 
     _resolved_internal = pyqtSignal(int, dict)
@@ -195,6 +196,8 @@ class YouTubeAudioPlayer(QObject):
         self._audio_output = None
         self._yt_proc = None
         self._pending_query = ""
+        self._resume_ms = 0      # position gardée par stop(), reprise par toggle_pause()
+        self._seek_on_play = 0
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.timeout.connect(self._launch_pending_search)
@@ -233,8 +236,11 @@ class YouTubeAudioPlayer(QObject):
         except Exception:
             pass
 
-    def _qt_play(self, url: str):
+    def _qt_play(self, url: str, start_ms: int = 0):
         self._sync_audio_device()
+        self._resume_ms = 0
+        self._seek_on_play = max(0, int(start_ms))
+        self._player.setSource(QUrl())  # same file again: forces a clean reload
         self._player.setSource(QUrl.fromLocalFile(url) if os.path.exists(url) else QUrl(url))
         self._player.play()
 
@@ -548,7 +554,22 @@ class YouTubeAudioPlayer(QObject):
             self._sync_audio_device()
             self._player.play()
         elif self._current_track and self._current_track.get("url"):
+            self._qt_play(self._current_track["url"], self._resume_ms)
+
+    def pause(self):
+        if self._player and self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._player.pause()
+
+    def restart(self):
+        """Back to the start of the current track, and plays it."""
+        if not (self._player and self._current_track and self._current_track.get("url")):
+            return
+        self._resume_ms = self._seek_on_play = 0
+        if self._player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
             self._qt_play(self._current_track["url"])
+            return
+        self._player.setPosition(0)
+        self._player.play()
 
     def seek_ms(self, pos_ms: int):
         if self._player and self._player.isSeekable():
@@ -562,8 +583,9 @@ class YouTubeAudioPlayer(QObject):
         self._request_id += 1
         self._debounce.stop()
         self._kill_search_proc()
-        self._sponsor_segments = []
         if self._player:
+            if self._player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+                self._resume_ms = self._player.position()
             self._player.stop()
         self._stop_ffplay()
         self.progress_updated.emit(0, self._duration_ms)
@@ -600,7 +622,13 @@ class YouTubeAudioPlayer(QObject):
             self.state_changed.emit("stopped")
 
     def _on_qt_media_status(self, status):
+        if self._seek_on_play and status in (QMediaPlayer.MediaStatus.LoadedMedia,
+                                             QMediaPlayer.MediaStatus.BufferedMedia):
+            pos, self._seek_on_play = self._seek_on_play, 0
+            self._player.setPosition(pos)
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._resume_ms = 0
+            self.track_ended.emit()
             self.state_changed.emit("stopped")
 
     def _on_qt_error(self, error, error_str):

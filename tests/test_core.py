@@ -197,5 +197,98 @@ class TestWindowsHotkeyAndIcons(unittest.TestCase):
         self.assertEqual(img.width(), 38)
 
 
+class FakeVlc:
+    """Répond comme l'interface HTTP de VLC."""
+    def __init__(self, state):
+        self.state, self.commands = state, []
+
+    def __call__(self, command=""):
+        if command:
+            self.commands.append(command)
+            if command == "pl_forcepause":
+                self.state = "paused"
+        return self.state
+
+
+class TestVlcBridge(unittest.TestCase):
+    def bridge(self, state):
+        from vlc_bridge import VlcBridge
+        vlc = FakeVlc(state)
+        b, taken = VlcBridge(request=vlc), []
+        b.vlc_took_over.connect(lambda: taken.append(1))
+        return b, vlc, taken
+
+    def test_launcher_pauses_vlc_then_vlc_takes_keys_back(self):
+        b, vlc, taken = self.bridge("playing")
+        self.assertFalse(b.owns_keys)
+        b.launcher_started(); b.step()
+        self.assertEqual((vlc.commands, vlc.state, b.owns_keys), (["pl_forcepause"], "paused", True))
+        b.step()
+        self.assertTrue(b.owns_keys)
+        vlc.state = "playing"; b.step()
+        self.assertFalse(b.owns_keys); self.assertEqual(taken, [1])
+
+    def test_no_vlc(self):
+        b, vlc, taken = self.bridge("")
+        b.launcher_started(); b.step(); b.step()
+        self.assertTrue(b.owns_keys); self.assertEqual((vlc.commands, taken, b.vlc_state), ([], [], ""))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_media_keys_routing(self):
+        import hotkey_manager as hm
+        owns, got = [False], []
+        w = hm.MediaKeyWorker(lambda: owns[0]); w.media_key.connect(got.append)
+        prev, nxt, play = hm.VK_MEDIA_PREV_TRACK, hm.VK_MEDIA_NEXT_TRACK, hm.VK_MEDIA_PLAY_PAUSE
+        self.assertFalse(w.handle_key(play, "play_pause", True)); self.assertFalse(w.handle_key(play, "play_pause", False))
+        owns[0] = True
+        self.assertTrue(w.handle_key(prev, "previous", True)); self.assertTrue(w.handle_key(prev, "previous", True))
+        owns[0] = False  # la touche relâchée suit la touche enfoncée
+        self.assertTrue(w.handle_key(prev, "previous", False))
+        owns[0] = True
+        self.assertFalse(w.handle_key(nxt, "next", True))
+        self.assertEqual(got, ["previous", "next"])
+
+
+@unittest.skipUnless(youtube_player.HAS_QT_MULTIMEDIA, "QtMultimedia requis")
+class TestPlayback(unittest.TestCase):
+    """Lecture réelle, volume à zéro."""
+    def setUp(self):
+        import wave
+        from PyQt6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.path = os.path.join(self.tmp.name, "son.wav")
+        with wave.open(self.path, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\0\0" * 8000 * 30)
+        self.p = youtube_player.YouTubeAudioPlayer(); self.p.set_volume(0)
+
+    def tearDown(self):
+        from PyQt6.QtCore import QUrl
+        self.p.stop(); self.p._player.setSource(QUrl()); self.tmp.cleanup()
+
+    def wait(self, cond, sec=6):
+        import time
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if cond():
+                return
+            time.sleep(0.01)
+        self.fail(f"délai dépassé, position {self.p._player.position()}")
+
+    def test_stop_then_play_resumes_and_previous_restarts(self):
+        pos = lambda: self.p._player.position()
+        self.p.play_local_file(self.path, title="Son", duration=30)
+        self.wait(lambda: self.p.is_playing() and pos() > 0)
+        self.p.seek_ms(12000); self.wait(lambda: pos() >= 12000)
+        self.p.stop(); self.wait(lambda: not self.p.is_active())
+        self.p.toggle_pause()
+        self.wait(lambda: self.p.is_playing() and 11900 <= pos() < 15000)
+        self.p.restart(); self.wait(lambda: self.p.is_playing() and pos() < 3000)
+        self.p.seek_ms(9000); self.wait(lambda: pos() >= 9000)
+        self.p.toggle_pause(); self.wait(lambda: not self.p.is_playing())
+        self.p.restart(); self.wait(lambda: self.p.is_playing() and pos() < 3000)
+
+
 if __name__ == "__main__":
     unittest.main()
