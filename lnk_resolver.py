@@ -7,6 +7,7 @@ MS-SHLLINK binary specification (< 0.1 ms, zero COM startup penalty), falling
 back to win32com only when needed. Extracts pure icons via ExtractIconExW /
 SHGetFileInfoW without SHGFI_LINKOVERLAY so shortcut arrows never appear.
 """
+import threading
 import os
 import struct
 import ctypes
@@ -218,19 +219,23 @@ def _parse_url_details(url_path: str) -> tuple[str, str, int]:
     return (target, icon_file, icon_index)
 
 
-def _resolve_via_com(norm_path: str) -> tuple[str, str, int]:
-    """COM fallback for special Windows shortcuts (thread-safe CoInitialize)."""
-    coinit_done = False
-    try:
-        import pythoncom
-        pythoncom.CoInitialize()
-        coinit_done = True
-    except Exception:
-        pass
+_com = threading.local()
 
-    try:
+
+def _shell_object():
+    """One WScript.Shell per thread: creating it costs far more than reading a shortcut."""
+    if getattr(_com, "shell", None) is None:
+        import pythoncom
         import win32com.client
-        shell = win32com.client.Dispatch("WScript.Shell")
+        pythoncom.CoInitialize()
+        _com.shell = win32com.client.Dispatch("WScript.Shell")
+    return _com.shell
+
+
+def _resolve_via_com(norm_path: str) -> tuple[str, str, int]:
+    """COM fallback for special Windows shortcuts."""
+    try:
+        shell = _shell_object()
         shortcut = shell.CreateShortcut(norm_path)
         target = os.path.expandvars(shortcut.TargetPath or "")
         icon_loc = shortcut.IconLocation or ""
@@ -247,13 +252,6 @@ def _resolve_via_com(norm_path: str) -> tuple[str, str, int]:
         return (target, icon_path, icon_index)
     except Exception:
         return ("", "", 0)
-    finally:
-        if coinit_done:
-            try:
-                import pythoncom
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
 
 
 def resolve_lnk_details(lnk_path: str) -> dict:

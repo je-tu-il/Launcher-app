@@ -11,11 +11,12 @@ import time
 import urllib.parse
 import webbrowser
 
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QEasingCurve, QEvent, QFileSystemWatcher, QObject, QPoint, QPointF, QPropertyAnimation, QSize, QVariantAnimation, Qt, QTimer, QUrl, pyqtSignal
 )
 from PyQt6.QtGui import (
-    QColor, QCursor, QFont, QIcon, QPainter, QImage, QKeySequence, QPixmap
+    QColor, QCursor, QFont, QIcon, QPainter, QImage, QKeySequence, QPixmap, QShortcut
 )
 from PyQt6.QtNetwork import (
     QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -176,6 +177,76 @@ class IconLoaderWorker(QObject):
             finally:
                 with self._lock:
                     self._pending_keys.discard(cache_key)
+
+
+# ======================================================================
+# Background Content Scanner (folders are never read on the UI thread)
+# ======================================================================
+CONTENT_KEYS = ("games", "portable", "notes", "discover", "music", "local")  # quickest first
+
+
+class ContentScanner(QObject):
+    """Reads the source folders off the GUI thread, one tab at a time."""
+    scanned = pyqtSignal(int, str, object)  # (generation, tab key, items)
+
+    def __init__(self, cache_dir: str, parent=None):
+        super().__init__(parent)
+        self.cache_dir = cache_dir
+        self._queue = queue.Queue()
+        threading.Thread(target=self._run, name="ContentScannerThread", daemon=True).start()
+
+    def request(self, generation: int, roots: dict, keys):
+        self._queue.put((generation, dict(roots), [k for k in CONTENT_KEYS if k in keys]))
+
+    def save_snapshot(self, snapshot: dict):
+        self._queue.put(snapshot)
+
+    def stop(self):
+        self._queue.put(None)
+
+    def scan(self, key: str, roots: dict) -> list[dict]:
+        if key == "games":
+            items = scanner.scan_games(roots.get("games", ""))
+        elif key == "portable":
+            items = scanner.scan_portable_apps(roots.get("portable", ""))
+        elif key == "local":
+            items = scanner.scan_local()
+        elif key == "music":
+            items = scanner.scan_music(roots.get("music", ""), cache_dir=self.cache_dir)
+        else:
+            notes_dir = roots.get("doc_notes") or roots.get("notes", "")
+            if notes_dir and os.path.isfile(notes_dir):
+                notes_dir = os.path.dirname(notes_dir)
+            if key == "notes":
+                items = scanner.scan_notes_files(notes_dir) if notes_dir and os.path.isdir(notes_dir) else []
+            else:
+                path = resolve_discover_file(roots.get("discover", ""), notes_dir)
+                items = NoteManager(path).read_notes() if path and os.path.exists(path) else []
+        for item in items:
+            item["is_scanned"] = True
+        return items
+
+    def _run(self):
+        while (job := self._queue.get()) is not None:
+            try:
+                if isinstance(job, dict):
+                    os.makedirs(self.cache_dir, exist_ok=True)
+                    target = os.path.join(self.cache_dir, "content.json")
+                    with open(target + ".tmp", "w", encoding="utf-8") as f:
+                        f.write(json.dumps(job, ensure_ascii=False))  # one C call: json.dump() starves the UI thread
+                    os.replace(target + ".tmp", target)
+                    continue
+            except (OSError, TypeError, ValueError) as e:
+                print(f"Error saving content snapshot: {e}")
+                continue
+            generation, roots, keys = job
+            for key in keys:
+                try:
+                    self.scanned.emit(generation, key, self.scan(key, roots))
+                except RuntimeError:
+                    return  # window already destroyed
+                except Exception as e:
+                    print(f"Error scanning {key}: {e}")  # previous list stays on screen
 
 
 # ======================================================================
@@ -520,11 +591,12 @@ class AppCard(QFrame):
             self.style().unpolish(self)
             self.style().polish(self)
 
-    def showEvent(self, event):
-        super().showEvent(event)
+    def paintEvent(self, event):
+        # Only cards really on screen are painted: the others do not load their icon
         if not self._icon_requested:
             self._icon_requested = True
-            self._request_icon()
+            QTimer.singleShot(0, self._request_icon)
+        super().paintEvent(event)
 
     def _resolve_path(self) -> str:
         path = self.app_data.get("path", "")
@@ -563,7 +635,7 @@ class AppCard(QFrame):
 
         if self.mode in ["local", "portable", "games", "notes"]:
             path = self._resolve_path()
-            if path and (path.lower().startswith("shell:appsfolder\\") or os.path.exists(path)):
+            if path:  # the loader thread checks that it exists: a sleeping drive must not freeze the window
                 self._enqueue_or_apply(f"icon:{os.path.normcase(path)}", self.mode, path)
             return
 
@@ -1492,6 +1564,15 @@ class SearchLauncher(QMainWindow):
         self._tab_filter_state: dict[str, tuple] = {}
         self._note_text_cache: dict[str, tuple[float, int, str]] = {}
         self._icon_waiters: dict[str, list[AppCard]] = {}
+        self._builders: dict = {}              # tab key -> generator still creating its cards
+        self._held: dict[str, list] = {}       # new lists waiting for the window to hide
+        self._scan_generation = 0
+        self._loaded_roots: dict = {}
+        self._build_timer = QTimer(self)
+        self._build_timer.setInterval(0)
+        self._build_timer.timeout.connect(self._continue_building)
+        self.content_scanner = ContentScanner(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache"), self)
+        self.content_scanner.scanned.connect(self._on_scanned)
         self._modal_open = False
         self._last_show_ts = 0.0
         self._current_always_on_top = bool(self.config_mgr.config.get("always_on_top", True))
@@ -1549,10 +1630,12 @@ class SearchLauncher(QMainWindow):
         self._build_footer()
         self._apply_theme()
 
-        # Global app-level event filter for instant Ctrl+Tab / Escape without QTabWidget conflicts
-        QApplication.instance().installEventFilter(self)
+        # Keys: the search bar has its own filter (an application-wide filter runs Python on every event)
+        for keys, action in (("Ctrl+Tab", self._next_tab), ("Ctrl+Shift+Tab", self._prev_tab), ("Escape", self.hide_launcher)):
+            QShortcut(QKeySequence(keys), self, activated=action)
 
-        # Initial data load & populate active tab immediately
+        # Last known lists first, then the folders are read in the background
+        self._load_snapshot()
         self.reload_application()
 
         # Pre-create native HWND so first Win+Space show is instantaneous (< 20 ms)
@@ -1587,7 +1670,7 @@ class SearchLauncher(QMainWindow):
         QTimer.singleShot(3000, refresh_startup_shortcut)
 
         # Live app list: rescan when Start Menu / games / portable folders change
-        self._apps_dirty = False
+        self._dirty_keys: set[str] = set()
         self._fs_watcher = QFileSystemWatcher(self)
         self._fs_watcher.directoryChanged.connect(self._on_apps_dir_changed)
         self._rescan_timer = QTimer(self)
@@ -1768,7 +1851,16 @@ class SearchLauncher(QMainWindow):
     def _apply_theme(self, theme_name: str | None = None):
         self.palette = get_palette(theme_name or self.config_mgr.config.get("theme", "braise"))
         QApplication.instance().setPalette(build_qt_palette(self.palette))
-        self.central_widget.setStyleSheet(build_app_stylesheet(self.palette))
+        sheet = build_app_stylesheet(self.palette)
+        if sheet != getattr(self, "_current_sheet", None):
+            # Restyling hundreds of live cards takes seconds: drop them, then recreate them in slices
+            had_cards = bool(getattr(self, "tab_map", None))
+            if had_cards:
+                self._drop_cards()
+            self._current_sheet = sheet
+            self.central_widget.setStyleSheet(sheet)
+            if had_cards:
+                self._setup_tab_pages()
         self.setWindowOpacity(self.config_mgr.config.get("opacity", 0.98))
         if hasattr(self, "tray_menu") and self.tray_menu:
             self.tray_menu.setStyleSheet(build_menu_stylesheet(self.palette))
@@ -1856,18 +1948,34 @@ class SearchLauncher(QMainWindow):
             self._current_hotkey = new_hk
             self.hotkey_worker.update_hotkey(new_hk)
 
-    def _reload_content(self):
-        # Clear stale widget pointers BEFORE clearing tabs
-        for card in self._all_cards:
-            card.mark_deleted()
-        self._all_cards = []
-        self._active_card = None
-        self._active_card_idx = -1
-        self._icon_waiters.clear()
-        self._populated_tabs.clear()
-        self._tab_filter_state.clear()
-        self._lazy_tab_queue.clear()
+    @staticmethod
+    def _root_of(key: str, roots: dict) -> str:
+        if key in ("notes", "discover"):
+            return f"{roots.get('doc_notes') or roots.get('notes', '')}|{roots.get('discover', '')}"
+        return "" if key == "local" else roots.get(key, "")
 
+    def _load_snapshot(self):
+        """Lists from the previous run, so the window is filled before any folder is read."""
+        self._loaded_roots = dict(self.config_mgr.roots)
+        try:
+            with open(os.path.join(self.content_scanner.cache_dir, "content.json"), encoding="utf-8") as f:
+                snap = json.load(f)
+            for key in CONTENT_KEYS:
+                if self._root_of(key, snap["roots"]) == self._root_of(key, self._loaded_roots):
+                    self._set_scanned_items(key, snap["data"].get(key, []))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def _set_scanned_items(self, key: str, scanned: list) -> bool:
+        """Manual entries are kept, scanned ones replaced. True when something changed."""
+        data = self.config_mgr.data
+        before = data.get(key, [])
+        data[key] = [i for i in before if not i.get("is_scanned", False)] + scanned
+        return data[key] != before
+
+    def _reload_content(self):
+        """Rebuilds every tab from the lists in memory, then reads all folders again."""
+        self._held.clear()
         self._artist_lock = None
         self._artist_lock_display = ""
         self.artist_badge.hide()
@@ -1876,62 +1984,92 @@ class SearchLauncher(QMainWindow):
         self.search_bar.clear()
         self.search_bar.blockSignals(False)
 
-        roots = self.config_mgr.roots
-        data = self.config_mgr.data
-
-        # 1. Games
-        data["games"] = [item for item in data.get("games", []) if not item.get("is_scanned", False)]
-        if roots.get("games") and os.path.exists(roots["games"]):
-            for g in scanner.scan_games(roots["games"]):
-                g["is_scanned"] = True
-                data["games"].append(g)
-
-        # 2. Portable
-        data["portable"] = [item for item in data.get("portable", []) if not item.get("is_scanned", False)]
-        if roots.get("portable") and os.path.exists(roots["portable"]):
-            for p in scanner.scan_portable_apps(roots["portable"]):
-                p["is_scanned"] = True
-                data["portable"].append(p)
-
-        # 3. Local
-        data["local"] = [item for item in data.get("local", []) if not item.get("is_scanned", False)]
-        for l_item in scanner.scan_local():
-            l_item["is_scanned"] = True
-            data["local"].append(l_item)
-
-        # 4. Discover (Markdown categories)
-        notes_dir = roots.get("doc_notes") or roots.get("notes", "")
-        if notes_dir and os.path.isfile(notes_dir):
-            notes_dir = os.path.dirname(notes_dir)
-        discover_path = resolve_discover_file(roots.get("discover", ""), notes_dir)
-        if discover_path and os.path.exists(discover_path):
-            nm = NoteManager(discover_path)
-            data["discover"] = nm.read_notes()
-            for a in data["discover"]:
-                a["is_scanned"] = True
-        else:
-            data["discover"] = []
-
-        # 5. Music (Differential cache scan)
-        if roots.get("music") and os.path.exists(roots["music"]):
-            cache_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
-            data["music"] = scanner.scan_music(roots["music"], cache_dir=cache_dir)
-            for m in data["music"]:
-                m["is_scanned"] = True
-        else:
-            data["music"] = []
-
-        # 6. Notes files
-        if notes_dir and os.path.exists(notes_dir) and os.path.isdir(notes_dir):
-            data["notes"] = scanner.scan_notes_files(notes_dir)
-            for d in data["notes"]:
-                d["is_scanned"] = True
-        else:
-            data["notes"] = []
+        roots = dict(self.config_mgr.roots)
+        for key in CONTENT_KEYS:
+            same = self._root_of(key, roots) == self._root_of(key, self._loaded_roots)
+            kept = [i for i in self.config_mgr.data.get(key, []) if i.get("is_scanned", False)] if same else []
+            self._set_scanned_items(key, kept)
+        self._loaded_roots = roots
 
         self._setup_tab_pages()
+        self._scan_generation += 1
+        self.content_scanner.request(self._scan_generation, roots, CONTENT_KEYS)
+
+    def _on_scanned(self, generation: int, key: str, items: list):
+        if generation != self._scan_generation:
+            return  # folders changed in the settings meanwhile
+        searching = bool(self.search_bar.text().strip()) or self._active_card_idx >= 0 or bool(self._artist_lock)
+        if self._modal_open or QApplication.activePopupWidget() or (self.isVisible() and searching and key == self._get_current_tab_key()):
+            self._held[key] = items  # do not move the cards under the user's search
+            return
+        self._apply_scanned(key, items)
+
+    def _apply_scanned(self, key: str, items: list):
+        if not self._set_scanned_items(key, items):
+            return
+        self._rebuild_tab(key)
+        self.content_scanner.save_snapshot({
+            "roots": self._loaded_roots,
+            "data": {k: [i for i in self.config_mgr.data.get(k, []) if i.get("is_scanned", False)] for k in CONTENT_KEYS},
+        })
+
+    def _apply_held(self):
+        held, self._held = self._held, {}
+        for key, items in held.items():
+            self._apply_scanned(key, items)
+
+    def _new_tab_content(self) -> tuple[QWidget, QVBoxLayout]:
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        grid = QVBoxLayout(content)
+        grid.setContentsMargins(0, 4, 6, 4)
+        grid.setSpacing(6)
+        return content, grid
+
+    def _rebuild_tab(self, key: str):
+        """Only the tab whose list changed is redrawn; the others are left alone."""
+        tab_info = self.tab_map.get(key)
+        if not tab_info:
+            return
+        self._builders.pop(key, None)
+        for card in tab_info["cards"]:
+            card.mark_deleted()
+        is_current = key == self._get_current_tab_key()
+        if is_current:
+            self._active_card = None
+            self._active_card_idx = -1
+        content, grid = self._new_tab_content()
+        tab_info["scroll"].setWidget(content)  # Qt deletes the previous one
+        tab_info.update(content=content, grid=grid, cards=[], cat_groups=[])
+        self._populated_tabs.discard(key)
+        self._tab_filter_state.pop(key, None)
+        if is_current:
+            self._populate_tab(key)
+            self._update_active_tab_state()
+            self._filter_current_tab()
+        else:
+            self._lazy_tab_queue.append(key)
+            QTimer.singleShot(20, self._populate_next_lazy_tab)
+
+    def _drop_cards(self):
+        for info in getattr(self, "tab_map", {}).values():
+            for card in info["cards"]:
+                card.mark_deleted()
+            info["cards"] = []
+            old = info["scroll"].widget()
+            if old and not sip.isdeleted(old):
+                sip.delete(old)  # at once: detaching hundreds of cards would restyle each of them
 
     def _setup_tab_pages(self):
+        self._drop_cards()
+        self._all_cards = []
+        self._active_card = None
+        self._active_card_idx = -1
+        self._icon_waiters.clear()
+        self._populated_tabs.clear()
+        self._tab_filter_state.clear()
+        self._lazy_tab_queue.clear()
+        self._builders.clear()
         current_idx = self.tabs.currentIndex()
 
         self.tabs.blockSignals(True)
@@ -1939,8 +2077,6 @@ class SearchLauncher(QMainWindow):
             old_w = self.tabs.widget(0)
             self.tabs.removeTab(0)
             if old_w:
-                for card in old_w.findChildren(AppCard):
-                    card.mark_deleted()
                 old_w.deleteLater()
 
         self.tab_map = {}
@@ -1961,18 +2097,14 @@ class SearchLauncher(QMainWindow):
             scroll.setWidgetResizable(True)
             scroll.setStyleSheet("background: transparent; border: none;")
 
-            content = QWidget()
-            content.setStyleSheet("background: transparent;")
-            grid = QVBoxLayout(content)
-            grid.setContentsMargins(0, 4, 6, 4)
-            grid.setSpacing(6)
-
+            content, grid = self._new_tab_content()
             scroll.setWidget(content)
             page_layout.addWidget(scroll)
 
             self.tabs.addTab(page, label_map[key])
             self.tab_map[key] = {
                 "page": page,
+                "scroll": scroll,
                 "content": content,
                 "grid": grid,
                 "cards": [],
@@ -2001,30 +2133,56 @@ class SearchLauncher(QMainWindow):
         if self._lazy_tab_queue:
             QTimer.singleShot(20, self._populate_next_lazy_tab)
 
+    FIRST_SLICE_MS = 40   # current tab: enough for the first screens
+    NEXT_SLICE_MS = 10    # then the window stays responsive between slices
+
     def _populate_tab(self, key: str):
+        """Creates the first cards now and the rest little by little, whatever the size of the folder."""
         if key in self._populated_tabs or key not in self.tab_map:
             return
-
-        tab_info = self.tab_map[key]
-        content = tab_info["content"]
-        grid = tab_info["grid"]
-        roots = self.config_mgr.roots
+        self._populated_tabs.add(key)
         hidden_apps = set(self.config_mgr.config.get("hidden_apps", []))
-
         items = [item for item in self.config_mgr.data.get(key, []) if item.get("name") not in hidden_apps]
+        self._builders[key] = self._build_cards(self.tab_map[key], items, mode=key, roots=self.config_mgr.roots)
+        self._advance(key, self.FIRST_SLICE_MS if key == self._get_current_tab_key() else self.NEXT_SLICE_MS)
+        if self._builders:
+            self._build_timer.start()
+
+    def _advance(self, key: str, budget_ms: float | None):
+        """Runs one tab's card creation for a while (None = until the end)."""
+        builder = self._builders.get(key)
+        if builder is None:
+            return
+        content = self.tab_map[key]["content"]
+        deadline = None if budget_ms is None else time.perf_counter() + budget_ms / 1000
         content.setUpdatesEnabled(False)
         try:
-            cards, cat_groups = self._create_categorized_cards(grid, items, mode=key, roots=roots)
+            for _ in builder:
+                if deadline and time.perf_counter() >= deadline:
+                    return
+            self._builders.pop(key, None)
         finally:
             content.setUpdatesEnabled(True)
 
-        tab_info["cards"] = cards
-        tab_info["cat_groups"] = cat_groups
-        self._populated_tabs.add(key)
+    def _continue_building(self):
+        if not self._builders:
+            self._build_timer.stop()
+            return
+        current = self._get_current_tab_key()
+        key = current if current in self._builders else next(iter(self._builders))
+        self._advance(key, self.NEXT_SLICE_MS)
+        if key == current and key not in self._builders:
+            self._show_card_count()
 
-    def _create_categorized_cards(self, layout: QVBoxLayout, items: list, mode: str, roots: dict) -> tuple[list[AppCard], list[tuple]]:
-        cards = []
-        cat_groups = []
+    def _show_card_count(self):
+        count = sum(1 for c in self._all_cards if not c.isHidden())
+        self.count_label.setText(f"{count} élément{'s' if count > 1 else ''}")
+
+    def _build_cards(self, tab_info: dict, items: list, mode: str, roots: dict):
+        """Generator: adds one card to the tab at each step."""
+        layout = tab_info["grid"]
+        cards = tab_info["cards"]
+        cat_groups = tab_info["cat_groups"]
         categories = {}
         cat_order = {}
         for item in items:
@@ -2049,8 +2207,10 @@ class SearchLauncher(QMainWindow):
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setSpacing(8)
 
+            layout.addWidget(row_container)
             row, col = 0, 0
             group_cards = []
+            cat_groups.append((cat_header, row_container, group_cards))
             for app in sorted(categories[cat_name], key=lambda x: x.get("name", "").lower()):
                 card = AppCard(
                     app, mode,
@@ -2059,18 +2219,17 @@ class SearchLauncher(QMainWindow):
                     icon_loader=self.icon_loader,
                 )
                 grid.addWidget(card, row, col)
+                for widget in (card, card.icon_label, card.name_label, card.desc_label):
+                    widget.ensurePolished()  # styled now, so that the first display is instant
                 cards.append(card)
                 group_cards.append(card)
                 col += 1
                 if col > 2:
                     col = 0
                     row += 1
-
-            layout.addWidget(row_container)
-            cat_groups.append((cat_header, row_container, group_cards))
+                yield
 
         layout.addStretch()
-        return cards, cat_groups
 
     def _on_tab_changed(self, idx: int):
         self._clear_artist_lock(refilter=False)
@@ -2148,6 +2307,8 @@ class SearchLauncher(QMainWindow):
         text = raw_text.lower()
         tokens = text.split()
         curr_key = self._get_current_tab_key()
+        if text or self._artist_lock:
+            self._advance(curr_key, None)  # a search needs every card
         tab_info = self.tab_map.get(curr_key, {})
         content = tab_info.get("content")
         visible_count = 0
@@ -2617,24 +2778,20 @@ class SearchLauncher(QMainWindow):
         except Exception:
             pass
 
-    def _on_apps_dir_changed(self, _path: str):
-        self._apps_dirty = True
-        self._rescan_timer.start(2000)  # installers write many files: wait for calm
+    def _on_apps_dir_changed(self, path: str):
+        same = lambda key: os.path.normcase(os.path.normpath(self.config_mgr.roots.get(key) or "?")) == os.path.normcase(os.path.normpath(path))
+        self._dirty_keys.update([key for key in ("games", "portable") if same(key)] or ["local"])
+        if not self._rescan_timer.isActive():
+            self._rescan_timer.start(2000)  # installers and downloads write many files
 
     def _auto_rescan(self):
-        if not self._apps_dirty:
-            return
-        if self.isVisible() or self._modal_open:
-            return  # avoid wiping the user's search: done on hide / next show
-        self._apps_dirty = False
-        self._reload_content()
-        self._update_fs_watch()
+        """Read in the background; nothing is redrawn when the list of shortcuts is the same."""
+        keys, self._dirty_keys = self._dirty_keys, set()
+        self.content_scanner.request(self._scan_generation, self.config_mgr.roots, keys)
+        if "local" in keys:
+            self._update_fs_watch()
 
     def show_launcher(self):
-        if getattr(self, "_apps_dirty", False) and not self._modal_open:
-            self._apps_dirty = False
-            self._reload_content()
-            self._update_fs_watch()
         self._last_show_ts = time.monotonic()
         self.show()
         self.raise_()
@@ -2648,10 +2805,9 @@ class SearchLauncher(QMainWindow):
             return
         self.hide()
         self._clear_artist_lock(refilter=True)
-        if getattr(self, "_apps_dirty", False):
-            self._rescan_timer.start(300)
         if reset_search and self.search_bar.text():
             self.search_bar.clear()  # textChanged refilters the list
+        QTimer.singleShot(0, self._apply_held)  # later: a click on a card may be what hides the window
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2718,8 +2874,8 @@ class SearchLauncher(QMainWindow):
         if app_name not in hidden:
             hidden.append(app_name)
             self.config_mgr.save()
-            self.reload_application()
-            self.show_toast(f"'{app_name}' masqué !")
+            QTimer.singleShot(0, self.reload_application)  # later: called from the menu of the card itself
+            QTimer.singleShot(0, lambda: self.show_toast(f"'{app_name}' masqué !"))
 
     def _open_settings(self):
         # Non-modal: clicking a launcher page (or Ctrl+Tab) closes the settings
@@ -2762,6 +2918,8 @@ class SearchLauncher(QMainWindow):
                 self.vlc_bridge.stop()
             if hasattr(self, "icon_loader"):
                 self.icon_loader.stop()
+            if hasattr(self, "content_scanner"):
+                self.content_scanner.stop()
             if hasattr(self, "yt_player"):
                 self.yt_player.cleanup()
             if hasattr(self, "_ipc_server") and self._ipc_server:

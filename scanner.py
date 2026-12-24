@@ -21,57 +21,43 @@ BLACKLIST_NAMES = [
 ]
 
 
+def _shortcut_name(filename: str) -> str:
+    name = os.path.splitext(filename)[0]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
 def scan_games(games_path: str) -> list[dict]:
     """
-    Scans for shortcuts (.lnk, .url) in the given games directory.
-    Returns a list of dictionaries with 'name', 'path', 'category', 'type'.
+    Shortcuts (.lnk, .url) in the games directory and two levels below; the first
+    folder level gives the category. An unreadable folder is skipped, not fatal.
     """
     games = []
-    if not games_path or not os.path.exists(games_path):
-        return games
 
-    try:
-        # Top-level shortcuts
-        for entry in os.scandir(games_path):
-            if entry.is_file() and entry.name.lower().endswith(('.lnk', '.url')):
-                name = os.path.splitext(entry.name)[0]
-                games.append({
-                    "name": name,
-                    "path": entry.path,
-                    "category": "Jeux",
-                    "description": "Jeu détecté",
-                    "type": "game"
-                })
-
-        # Subdirectories (Category / Game folders)
-        for entry in os.scandir(games_path):
-            if entry.is_dir():
-                genre = entry.name
-                for sub in os.scandir(entry.path):
-                    if sub.is_file() and sub.name.lower().endswith(('.lnk', '.url')):
-                        name = os.path.splitext(sub.name)[0]
+    def walk(folder: str, genre: str, depth: int):
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if entry.name.lower().endswith(('.lnk', '.url')):
+                    if entry.is_file():
                         games.append({
-                            "name": name,
-                            "path": sub.path,
-                            "category": genre,
-                            "description": genre,
+                            "name": _shortcut_name(entry.name),
+                            "path": entry.path,
+                            "category": genre or "Jeux",
+                            "description": genre or "Jeu détecté",
                             "type": "game"
                         })
-                    elif sub.is_dir():
-                        for deep in os.scandir(sub.path):
-                            if deep.is_file() and deep.name.lower().endswith(('.lnk', '.url')):
-                                name = os.path.splitext(deep.name)[0]
-                                games.append({
-                                    "name": name,
-                                    "path": deep.path,
-                                    "category": genre,
-                                    "description": genre,
-                                    "type": "game"
-                                })
-    except Exception as e:
-        print(f"Error scanning games: {e}")
+                elif depth < 2 and entry.is_dir(follow_symlinks=False):
+                    walk(entry.path, genre or entry.name, depth + 1)
+            except OSError:
+                continue
 
-    return sorted(games, key=lambda x: x["name"].lower())
+    if games_path:
+        walk(games_path, "", 0)
+    return sorted(games, key=lambda x: (x["name"].lower(), x["path"].lower()))
 
 
 def scan_portable_apps(portable_path: str) -> list[dict]:

@@ -29,3 +29,10 @@ Recherche yt launcher
 - Après Stop, la touche Lecture reprend la musique là où elle était (pendant 10 min, ensuite les touches sont rendues aux autres applications).
 - VLC sans fenêtre : les touches vont au dernier des deux qui a joué, et ils ne jouent jamais en même temps. "Piste suivante" rend la main à VLC.
 - A FAIRE : quitter puis relancer le Launcher pour charger cette version.
+
+=== Modifications (2026-12-24) ===
+- Gros ralentissement après le changement du dossier Jeux : ce dossier est maintenant "Téléchargements", et chaque fichier qui y arrivait relançait la lecture de TOUS les dossiers (plus de 4 s de gel). La lecture se fait maintenant en arrière-plan, seulement pour le dossier concerné, et rien n'est redessiné si la liste n'a pas changé.
+- Démarrage : les listes de la dernière fois s'affichent tout de suite, puis se mettent à jour.
+- Les icônes ne se chargent que pour les cartes à l'écran.
+- Conseil : un dossier Jeux réservé aux raccourcis évite d'y voir Brave ou d'autres téléchargements.
+- A FAIRE : quitter puis relancer le Launcher pour charger cette version.
