@@ -126,6 +126,13 @@ class TestContent(unittest.TestCase):
         self.win.search_bar.setText("jeu 599")  # la recherche attend toutes les cartes
         self.assertEqual(sum(not c.isHidden() for c in self.cards("games")), 1)
 
+    def test_games_come_from_the_root_and_one_level_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            touch(root, "Racine.lnk")
+            touch(root, "Course", "Rapide.url")
+            touch(root, "Course", "Jeu dézippé", "Trop profond.lnk")
+            self.assertEqual([(g["name"], g["category"]) for g in scanner.scan_games(root)], [("Racine", "Jeux"), ("Rapide", "Course")])
+
     def test_keyboard_reaches_the_window_from_anywhere(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest

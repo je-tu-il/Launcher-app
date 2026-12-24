@@ -28,8 +28,8 @@ def _shortcut_name(filename: str) -> str:
 
 def scan_games(games_path: str) -> list[dict]:
     """
-    Shortcuts (.lnk, .url) in the games directory and two levels below; the first
-    folder level gives the category. An unreadable folder is skipped, not fatal.
+    Shortcuts (.lnk, .url) in the games directory and its direct subfolders, never
+    deeper; the subfolder gives the category. An unreadable folder is skipped, not fatal.
     """
     games = []
 
@@ -50,7 +50,7 @@ def scan_games(games_path: str) -> list[dict]:
                             "description": genre or "Jeu détecté",
                             "type": "game"
                         })
-                elif depth < 2 and entry.is_dir(follow_symlinks=False):
+                elif depth < 1 and entry.is_dir(follow_symlinks=False):
                     walk(entry.path, genre or entry.name, depth + 1)
             except OSError:
                 continue

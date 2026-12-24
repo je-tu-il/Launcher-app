@@ -36,3 +36,4 @@ Recherche yt launcher
 - Les icônes ne se chargent que pour les cartes à l'écran.
 - Conseil : un dossier Jeux réservé aux raccourcis évite d'y voir Brave ou d'autres téléchargements.
 - A FAIRE : quitter puis relancer le Launcher pour charger cette version.
+- Onglet Jeux : seuls les raccourcis à la racine du dossier choisi et dans ses sous-dossiers directs sont lus, rien plus bas.
