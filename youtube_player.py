@@ -35,7 +35,59 @@ YT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache",
 YT_CACHE_MAX_FILES = 30
 YT_HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "yt_history.json")
 YT_HISTORY_MAX = 100
-SEARCH_DEBOUNCE_MS = 400
+SEARCH_DEBOUNCE_MS = 150
+
+# yt-dlp.exe needs ~3 s just to start: one is started ahead of time and waits for its URL on stdin.
+WARM_IDLE_S = 180
+YT_DOWNLOAD_CMD = [
+    "yt-dlp", "--no-playlist", "--no-warnings", "--ignore-config",
+    "--dump-single-json", "--no-simulate", "--no-progress",
+    "-f", "bestaudio[ext=m4a]/bestaudio/best",
+    "-o", os.path.join(YT_CACHE_DIR, "%(id)s.%(ext)s"),
+]
+YT_FAST_ARGS = ["--extractor-args", "youtube:skip=hls,dash,translated_subs"]
+
+
+def _find_all(node, key: str):
+    if isinstance(node, dict):
+        if key in node:
+            yield node[key]
+        for v in node.values():
+            yield from _find_all(v, key)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _find_all(v, key)
+
+
+def parse_search_results(data: dict) -> list[dict]:
+    """YouTube search answer -> same fields as yt-dlp's flat search."""
+    out = []
+    for v in _find_all(data, "videoRenderer"):
+        text = lambda k: ((v.get(k) or {}).get("simpleText")
+                          or "".join(r.get("text", "") for r in (v.get(k) or {}).get("runs", [])))
+        length = text("lengthText")
+        if not v.get("videoId") or not re.fullmatch(r"[\d:]+", length):
+            continue  # live streams have no length
+        seconds = 0
+        for part in length.split(":"):
+            seconds = seconds * 60 + int(part)
+        out.append({"id": v["videoId"], "title": text("title"), "channel": text("ownerText"),
+                    "duration": seconds, "view_count": int(re.sub(r"\D", "", text("viewCountText")) or 0)})
+    return out
+
+
+def direct_search(query: str) -> list[dict]:
+    """Asks YouTube directly (~0.6 s). Raises if YouTube refuses: the caller falls back to yt-dlp."""
+    body = {
+        "context": {"client": {"clientName": "WEB", "clientVersion": "2.20261201.00.00", "hl": "en"}},
+        "query": query,
+        "params": "EgIQAfABAQ==",  # videos only
+    }
+    req = urllib.request.Request(
+        "https://www.youtube.com/youtubei/v1/search?prettyPrint=false", json.dumps(body).encode("utf-8"),
+        {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return parse_search_results(json.loads(resp.read()))
 
 
 def load_history() -> list[dict]:
@@ -195,6 +247,12 @@ class YouTubeAudioPlayer(QObject):
         self._player = None
         self._audio_output = None
         self._yt_proc = None
+        self._warm_proc = None
+        self._warm_lock = threading.Lock()
+        self._warm_timer = QTimer(self)
+        self._warm_timer.setSingleShot(True)
+        self._warm_timer.setInterval(WARM_IDLE_S * 1000)
+        self._warm_timer.timeout.connect(self._drop_warm)
         self._pending_query = ""
         self._resume_ms = 0      # position gardée par stop(), reprise par toggle_pause()
         self._seek_on_play = 0
@@ -289,6 +347,7 @@ class YouTubeAudioPlayer(QObject):
         self._pending_query = query
         self.search_started.emit(query)
         self.state_changed.emit("loading")
+        self.prewarm()
         self._debounce.start(SEARCH_DEBOUNCE_MS)
 
     def play_history_entry(self, entry: dict):
@@ -313,6 +372,46 @@ class YouTubeAudioPlayer(QObject):
             self._on_resolved(self._request_id, track)
         else:
             self.play_youtube_search(f"https://www.youtube.com/watch?v={vid}")
+
+    @staticmethod
+    def _spawn_download(extra: list, batch: bool) -> subprocess.Popen:
+        os.makedirs(YT_CACHE_DIR, exist_ok=True)
+        return subprocess.Popen(
+            YT_DOWNLOAD_CMD + extra + (["-a", "-"] if batch else []),
+            stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+
+    def prewarm(self):
+        """Call when a YouTube search looks likely. Cheap to repeat; released after WARM_IDLE_S."""
+        self._warm_timer.start()
+        if self._warm_proc and self._warm_proc.poll() is None:
+            return
+        threading.Thread(target=self._ensure_warm, name="YtDlpWarmup", daemon=True).start()
+
+    def _ensure_warm(self):
+        with self._warm_lock:
+            if self._warm_proc and self._warm_proc.poll() is None:
+                return
+            try:
+                self._warm_proc = self._spawn_download(YT_FAST_ARGS, batch=True)
+            except OSError:
+                self._warm_proc = None
+
+    def _take_warm(self) -> subprocess.Popen:
+        self._ensure_warm()
+        with self._warm_lock:
+            proc, self._warm_proc = self._warm_proc, None
+        return proc or self._spawn_download(YT_FAST_ARGS, batch=True)
+
+    def _drop_warm(self):
+        with self._warm_lock:
+            proc, self._warm_proc = self._warm_proc, None
+        if proc:
+            try:
+                proc.stdin.close()  # end of input: yt-dlp leaves by itself
+            except OSError:
+                pass
 
     def _kill_search_proc(self):
         proc = self._yt_proc
@@ -351,35 +450,21 @@ class YouTubeAudioPlayer(QObject):
                             return
                     if entries and entries[0].get("id"):
                         target = f"https://www.youtube.com/watch?v={entries[0]['id']}"
-                os.makedirs(YT_CACHE_DIR, exist_ok=True)
-                cmd = [
-                    "yt-dlp",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--ignore-config",
-                    "--dump-single-json",
-                    "--no-simulate",
-                    "--no-progress",
-                    "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                    "-o", os.path.join(YT_CACHE_DIR, "%(id)s.%(ext)s"),
-                    target,
-                ]
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=CREATE_NO_WINDOW,
-                )
+                proc = self._take_warm()
                 if req_id != self._request_id:
-                    proc.kill()
+                    proc.stdin.close()
                     return
                 self._yt_proc = proc
-                out, err = proc.communicate(timeout=180)
+                out, err = proc.communicate(target + "\n", timeout=180)
                 if req_id != self._request_id:
                     return
+                if proc.returncode != 0 or not out.strip().startswith("{"):
+                    # Second try the plain way, with every format source.
+                    proc = self._spawn_download([target], batch=False)
+                    self._yt_proc = proc
+                    out, err = proc.communicate(timeout=180)
+                    if req_id != self._request_id:
+                        return
                 if proc.returncode != 0 or not out.strip():
                     self._error_internal.emit(req_id, "Aucun résultat YouTube trouvé.")
                     return
@@ -434,6 +519,14 @@ class YouTubeAudioPlayer(QObject):
 
     def _flat_search(self, req_id: int, query: str, count: int) -> list:
         """Fast metadata-only search (no download)."""
+        try:
+            entries = direct_search(query)
+            if entries:
+                return entries[:count]
+        except Exception:
+            pass
+        if req_id != self._request_id:
+            return []
         try:
             proc = subprocess.Popen(
                 ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
@@ -593,6 +686,7 @@ class YouTubeAudioPlayer(QObject):
 
     def cleanup(self):
         self.stop()
+        self._drop_warm()
 
     def _on_qt_position(self, pos_ms: int):
         # SponsorBlock auto-skip check

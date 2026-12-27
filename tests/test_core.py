@@ -158,6 +158,13 @@ class TestStylesAndYouTubeHelpers(unittest.TestCase):
         self.assertEqual(youtube_player.format_duration(213), "03:33")
         self.assertEqual(youtube_player.format_duration(3665), "1:01:05")
 
+    def test_parse_search_results(self):
+        song = {"videoId": "abc", "title": {"runs": [{"text": "Ti"}, {"text": "tre"}]}, "lengthText": {"simpleText": "1:02:03"},
+                "ownerText": {"runs": [{"text": "Artiste"}]}, "viewCountText": {"simpleText": "1,234,567 views"}}
+        live = {"videoId": "live", "title": {"runs": [{"text": "Direct"}]}, "viewCountText": {"runs": [{"text": "12 watching"}]}}
+        self.assertEqual(youtube_player.parse_search_results({"a": [{"videoRenderer": song}, {"b": {"videoRenderer": live}}]}), [
+            {"id": "abc", "title": "Titre", "channel": "Artiste", "duration": 3723, "view_count": 1234567}])
+
 
 @unittest.skipUnless(sys.platform == "win32", "Windows-only Win32 hook & icon tests")
 class TestWindowsHotkeyAndIcons(unittest.TestCase):

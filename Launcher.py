@@ -2396,6 +2396,8 @@ class SearchLauncher(QMainWindow):
         else:
             self.yt_fallback_btn.setText("▶ YouTube")
             self.yt_fallback_btn.setVisible(curr_key == "music" and bool(raw_text) and visible_count == 0)
+        if yq or (curr_key == "music" and raw_text and visible_count == 0):
+            self.yt_player.prewarm()
         self._set_active_card(-1)
 
     def _handle_tab_key(self) -> bool:
