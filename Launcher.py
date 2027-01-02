@@ -1163,7 +1163,8 @@ class SettingsDialog(QDialog):
 
         discover_file = resolve_discover_file(roots.get("discover", ""), notes_dir)
         self.discover_edit = self._add_path_row(path_form, "Fichier Discover :", discover_file, is_folder=False)
-        self.db_edit = self._add_path_row(path_form, "Base (apps.json) :", self.config_mgr.get_db_path(), is_folder=False)
+        self.db_edit = self._add_path_row(path_form, "Base (apps.json) :",
+                                          self.config_mgr.config.get("db_path") or "apps.json", is_folder=False)
 
         path_vbox.addWidget(roots_card)
         path_vbox.addStretch()
@@ -1234,6 +1235,8 @@ class SettingsDialog(QDialog):
 
     def _browse_file(self, line_edit: QLineEdit):
         start = line_edit.text().strip()
+        if start:  # a relative path starts from the app directory
+            start = os.path.join(self.config_mgr.base_dir, start)
         if start and not os.path.exists(start):
             start = os.path.dirname(start)
         if not start or not os.path.exists(start):

@@ -81,20 +81,34 @@ class ConfigManager:
         self.db_file = self.default_db_file
         self.data = self._load()
 
+    def _resolve_db_path(self, path: str) -> str:
+        """Absolute location of a stored db_path. Relative paths start from the app directory."""
+        path = (path or "").strip()
+        if not path:
+            return self.default_db_file
+        full = os.path.normpath(os.path.join(self.base_dir, path))
+        return os.path.join(full, "apps.json") if os.path.isdir(full) else full
+
+    def _storable_db_path(self, path: str) -> str:
+        """
+        Form of db_path written to disk: "" for the default file, relative inside
+        the app directory, so moving the app never leaves a path to its old folder.
+        Only a file chosen outside the app directory stays absolute.
+        """
+        full = self._resolve_db_path(path)
+        if os.path.normcase(full) == os.path.normcase(os.path.normpath(self.default_db_file)):
+            return ""
+        try:
+            rel = os.path.relpath(full, self.base_dir)
+        except ValueError:  # other drive
+            return full
+        return full if rel.split(os.sep)[0] == os.pardir else rel
+
     def get_db_path(self) -> str:
-        custom_path = self.data.get("config", {}).get("db_path", "").strip()
-        if custom_path:
-            norm = os.path.normpath(custom_path)
-            if os.path.isdir(norm):
-                return os.path.join(norm, "apps.json")
-            return norm
-        return self.default_db_file
+        return self._resolve_db_path(self.data.get("config", {}).get("db_path", ""))
 
     def set_db_path(self, new_path: str):
-        cleaned = (new_path or "").strip()
-        if cleaned and os.path.isdir(cleaned):
-            cleaned = os.path.join(cleaned, "apps.json")
-        self.data.setdefault("config", {})["db_path"] = cleaned
+        self.data.setdefault("config", {})["db_path"] = self._storable_db_path(new_path)
         self.db_file = self.get_db_path()
 
     def _load(self) -> dict:
@@ -104,8 +118,8 @@ class ConfigManager:
                 with open(self.default_db_file, "r", encoding="utf-8") as f:
                     tmp = json.load(f)
                     custom = tmp.get("config", {}).get("db_path", "").strip()
-                    if custom and os.path.isfile(custom):
-                        db_path = custom
+                    if custom and os.path.isfile(self._resolve_db_path(custom)):
+                        db_path = self._resolve_db_path(custom)
             except Exception:
                 pass
 
@@ -136,6 +150,10 @@ class ConfigManager:
                                 data[k] = loaded[k]
             except Exception as e:
                 print(f"Error loading {self.db_file}: {e}")
+
+        # The file really loaded wins over the path written in it: a missing or
+        # moved location must not be recreated by the next save.
+        data["config"]["db_path"] = self._storable_db_path(self.db_file)
 
         # One-shot migration to the signature themes (Braise / Papier)
         cfg = data["config"]
@@ -222,7 +240,7 @@ class ConfigManager:
 
             if os.path.normcase(os.path.abspath(target_path)) != os.path.normcase(os.path.abspath(self.default_db_file)):
                 with open(self.default_db_file, "w", encoding="utf-8") as f:
-                    json.dump({"config": {"db_path": target_path}}, f, indent=4)
+                    json.dump({"config": {"db_path": self._storable_db_path(target_path)}}, f, indent=4)
         except Exception as e:
             print(f"Error saving data to {target_path}: {e}")
 

@@ -3,6 +3,7 @@
 Suite de tests unitaires et d'intégration pour Launcher app.
 """
 import ctypes
+import json
 import os
 import sys
 import tempfile
@@ -36,6 +37,41 @@ class TestConfigAndDiscover(unittest.TestCase):
             cm2 = ConfigManager(base_dir=tmp)
             self.assertEqual(len(cm2.data["portable"]), 1)
             self.assertEqual(cm2.data["portable"][0]["name"], "TestApp")
+
+    def test_db_path_stays_relative_and_old_folder_is_not_recreated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = os.path.join(tmp, "new", "app")
+            old = os.path.join(tmp, "old", "app")
+            os.makedirs(app)
+            local = os.path.join(app, "apps.json")
+            with open(local, "w", encoding="utf-8") as f:
+                json.dump({"config": {"db_path": os.path.join(old, "apps.json"), "opacity": 0.5}}, f)
+
+            cm = ConfigManager(base_dir=app)
+            self.assertEqual(cm.get_db_path(), local)
+            cm.save()
+            self.assertFalse(os.path.exists(old))
+            with open(local, encoding="utf-8") as f:
+                saved = json.load(f)["config"]
+            self.assertEqual(saved["db_path"], "")
+            self.assertEqual(saved["opacity"], 0.5)
+
+            # What the settings dialog sends back
+            for same in ("apps.json", local, app):
+                cm.set_db_path(same)
+                self.assertEqual(cm.config["db_path"], "")
+
+            # Inside the app directory: relative, and still found after a move
+            os.makedirs(os.path.join(app, "data"))
+            cm.set_db_path(os.path.join(app, "data"))
+            self.assertEqual(cm.config["db_path"], os.path.join("data", "apps.json"))
+            cm.save()
+            moved = os.path.join(tmp, "moved")
+            os.rename(app, moved)
+            cm2 = ConfigManager(base_dir=moved)
+            self.assertEqual(cm2.get_db_path(), os.path.join(moved, "data", "apps.json"))
+            self.assertEqual(cm2.config["opacity"], 0.5)
+            self.assertFalse(os.path.exists(app))
 
     def test_resolve_discover_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
